@@ -14,6 +14,8 @@ mod ui;
 mod win32;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "linux")]
+mod linux;
 
 use app::Flemozi;
 

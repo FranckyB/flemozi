@@ -522,27 +522,36 @@ fn settings_view(state: &State) -> Element<'_, Message> {
             .padding(8)
     };
 
-    container(
-        column![
-            text("Flemozi Emoji Picker").size(20),
-            text("Version 0.1.0").size(14).style(subtle),
-            space::vertical().height(12),
-            launch_toggle,
-            space::vertical().height(12),
-            shortcut_header,
-            row![shortcut_text, record_btn].spacing(8).align_y(Alignment::Center),
-            space::vertical().height(12),
-            text("Keyboard shortcuts:").size(16),
-            text("  Escape      - Clear search (when empty, close)")
-                .size(14)
-                .style(subtle),
-            text("  Enter       - Copy emoji").size(14).style(subtle),
-            text("  Arrows      - Navigate emojis").size(14).style(subtle),
-        ]
-        .spacing(4)
-        .padding(20),
-    )
-    .width(Fill)
-    .height(Fill)
-    .into()
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut content = column![
+        text("Flemozi Emoji Picker").size(20),
+        text("Version 0.1.0").size(14).style(subtle),
+        space::vertical().height(12),
+        launch_toggle,
+        space::vertical().height(12),
+        shortcut_header,
+        row![shortcut_text, record_btn].spacing(8).align_y(Alignment::Center),
+        space::vertical().height(12),
+        text("Keyboard shortcuts:").size(16),
+        text("  Escape      - Clear search (when empty, close)")
+            .size(14)
+            .style(subtle),
+        text("  Enter       - Copy emoji").size(14).style(subtle),
+        text("  Arrows      - Navigate emojis").size(14).style(subtle),
+    ]
+    .spacing(4)
+    .padding(20);
+
+    // Linux has no tray icon, so the Settings tab provides the quit affordance.
+    #[cfg(target_os = "linux")]
+    {
+        content = content.push(space::vertical().height(12)).push(
+            button(text("Exit Flemozi").size(14))
+                .on_press(Message::Quit)
+                .style(button::text)
+                .padding(8),
+        );
+    }
+
+    container(content).width(Fill).height(Fill).into()
 }

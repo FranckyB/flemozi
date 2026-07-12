@@ -8,7 +8,9 @@ use iced::{clipboard, window, Element, Point, Subscription, Task as Command};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager};
 use tracing::{info, warn};
+#[cfg(not(target_os = "linux"))]
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+#[cfg(not(target_os = "linux"))]
 use tray_icon::TrayIconBuilder;
 
 use crate::config::Config;
@@ -21,11 +23,14 @@ use crate::ui::main_view;
 use crate::win32::{self as platform, HookKeyEvent};
 #[cfg(target_os = "macos")]
 use crate::macos::{self as platform, HookKeyEvent};
+#[cfg(target_os = "linux")]
+use crate::linux::{self as platform, HookKeyEvent};
 
 pub(crate) const COLUMNS: usize = 10;
 pub(crate) const SPACING: f32 = 4.0;
 
 static LAST_CURSOR: Mutex<Option<Point>> = Mutex::new(None);
+#[cfg(not(target_os = "linux"))]
 static LOGO_BYTES: &[u8] = include_bytes!("../assets/logo.png");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +95,10 @@ pub enum Message {
     TitleBarDrag,
     TitleBarClose,
     HotkeyPressed(GlobalHotKeyEvent),
+    #[cfg(not(target_os = "linux"))]
     MenuActivated(MenuEvent),
+    #[cfg(target_os = "linux")]
+    Quit,
     Init(Option<window::Id>),
     Setup(isize),
     DoType(String),
@@ -166,6 +174,14 @@ impl Flemozi {
                                 raw_window_handle::RawWindowHandle::AppKit(h) => {
                                     Some(h.ns_view.as_ptr() as isize)
                                 }
+                                #[cfg(target_os = "linux")]
+                                raw_window_handle::RawWindowHandle::Xlib(h) => {
+                                    Some(h.window as isize)
+                                }
+                                #[cfg(target_os = "linux")]
+                                raw_window_handle::RawWindowHandle::Xcb(h) => {
+                                    Some(h.window.get() as isize)
+                                }
                                 _ => {
                                     warn!("Unknown raw window handle type on this platform");
                                     None
@@ -188,23 +204,28 @@ impl Flemozi {
                 platform::init_keyboard_hook();
                 state.register_hotkey();
 
-                let icon = {
-                    let img = image::load_from_memory(LOGO_BYTES).expect("Failed to load logo");
-                    let rgba = img.to_rgba8();
-                    tray_icon::Icon::from_rgba(rgba.into_raw(), img.width(), img.height())
-                        .expect("Failed to create tray icon")
-                };
+                // The system tray is Windows/macOS only. On Linux the app is
+                // summoned via the global hotkey and quit from the Settings tab.
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let icon = {
+                        let img = image::load_from_memory(LOGO_BYTES).expect("Failed to load logo");
+                        let rgba = img.to_rgba8();
+                        tray_icon::Icon::from_rgba(rgba.into_raw(), img.width(), img.height())
+                            .expect("Failed to create tray icon")
+                    };
 
-                let show = MenuItem::with_id(MenuId::new("show-window"), "Show Window", true, None);
-                let exit = MenuItem::with_id(MenuId::new("exit"), "Exit", true, None);
-                if let Ok(menu) = Menu::with_items(&[&show, &PredefinedMenuItem::separator(), &exit]) {
-                    if let Ok(tray) = TrayIconBuilder::new()
-                        .with_icon(icon)
-                        .with_tooltip("Flemozi")
-                        .with_menu(Box::new(menu))
-                        .build()
-                    {
-                        std::mem::forget(tray);
+                    let show = MenuItem::with_id(MenuId::new("show-window"), "Show Window", true, None);
+                    let exit = MenuItem::with_id(MenuId::new("exit"), "Exit", true, None);
+                    if let Ok(menu) = Menu::with_items(&[&show, &PredefinedMenuItem::separator(), &exit]) {
+                        if let Ok(tray) = TrayIconBuilder::new()
+                            .with_icon(icon)
+                            .with_tooltip("Flemozi")
+                            .with_menu(Box::new(menu))
+                            .build()
+                        {
+                            std::mem::forget(tray);
+                        }
                     }
                 }
 
@@ -341,14 +362,7 @@ impl Flemozi {
             Message::TitleBarClose => {
                 info!("TitleBarClose: disabling hook");
                 platform::set_hook_active(false);
-                let hwnd = state.our_hwnd.unwrap_or(0);
-                info!("TitleBarClose: hwnd={hwnd}");
-                if hwnd != 0 {
-                    info!("TitleBarClose: calling hide_window");
-                    unsafe { platform::hide_window(hwnd); }
-                    info!("TitleBarClose: hide_window returned");
-                }
-                Command::none()
+                state.hide()
             }
             Message::HotkeyPressed(_event) => {
                 if platform::is_hook_active() {
@@ -358,18 +372,22 @@ impl Flemozi {
                 state.last_foreground = Some(platform::foreground_window());
                 info!("HotkeyPressed: activating hook");
                 platform::set_hook_active(true);
-                let hwnd = state.our_hwnd.unwrap_or(0);
-                info!("HotkeyPressed: hwnd={hwnd}");
-                if hwnd != 0 {
-                    let (cx, cy) = platform::get_cursor_pos();
-                    info!("HotkeyPressed: cursor=({cx},{cy})");
-                    let (wx, wy) = platform::clamp_window_position(cx, cy, 500, 500);
-                    info!("HotkeyPressed: showing window at ({wx},{wy})");
-                    unsafe { platform::show_no_activate(hwnd, wx, wy); }
-                    info!("HotkeyPressed: show_no_activate returned");
-                }
-                Command::none()
+                let (cx, cy) = platform::get_cursor_pos();
+                info!("HotkeyPressed: cursor=({cx},{cy})");
+                let (wx, wy) = platform::clamp_window_position(cx, cy, 500, 500);
+                info!("HotkeyPressed: showing window at ({wx},{wy})");
+                state.show_at(wx, wy)
             }
+            #[cfg(target_os = "linux")]
+            Message::Quit => {
+                info!("Quit requested");
+                if let Some(id) = state.window_id {
+                    window::close::<Message>(id)
+                } else {
+                    Command::none()
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
             Message::MenuActivated(event) => {
                 info!("MenuActivated: id={}", event.id().0);
                 if event.id().0 == "exit" {
@@ -730,11 +748,7 @@ impl Flemozi {
                     platform::HookKey::Escape => {
                         if state.query.is_empty() {
                             platform::set_hook_active(false);
-                            let hwnd = state.our_hwnd.unwrap_or(0);
-                            if hwnd != 0 {
-                                unsafe { platform::hide_window(hwnd); }
-                            }
-                            return Command::none();
+                            return state.hide();
                         } else {
                             state.query.clear();
                             state.cursor = 0;
@@ -791,8 +805,34 @@ impl Flemozi {
             window::close_requests().map(|_id| Message::TitleBarClose),
             titlebar_drag_subscription(),
             Subscription::run(external_events),
+            // On X11 there is no global keyboard hook: while the picker is
+            // focused, translate iced's own keyboard events into the same
+            // HookKeyEvent stream the other platforms feed through a channel.
+            #[cfg(target_os = "linux")]
+            linux_keyboard_subscription(),
         ])
     }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_keyboard_subscription() -> Subscription<Message> {
+    use iced::keyboard;
+    event::listen_raw(|event, _status, _window| {
+        if !platform::is_hook_active() {
+            return None;
+        }
+        match event {
+            iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                modified_key,
+                text,
+                modifiers,
+                ..
+            }) => crate::linux::from_iced_key(&key, &modified_key, text.as_deref(), modifiers)
+                .map(Message::HookKeyEvent),
+            _ => None,
+        }
+    })
 }
 
 fn cursor_pos() -> Option<Point> {
@@ -826,6 +866,7 @@ fn titlebar_drag_subscription() -> Subscription<Message> {
 fn external_events() -> impl iced::futures::Stream<Item = Message> {
     stream::channel(64, async move |mut output| {
         let hotkey_rx = GlobalHotKeyEvent::receiver();
+        #[cfg(not(target_os = "linux"))]
         let menu_rx = MenuEvent::receiver();
 
         loop {
@@ -835,6 +876,7 @@ fn external_events() -> impl iced::futures::Stream<Item = Message> {
                     warn!("Hotkey event channel closed");
                 }
             }
+            #[cfg(not(target_os = "linux"))]
             while let Ok(event) = menu_rx.try_recv() {
                 info!("external_events: menu received");
                 if output.try_send(Message::MenuActivated(event)).is_err() {
@@ -1038,6 +1080,54 @@ impl State {
         }
     }
 
+    /// Show the picker at screen coordinates `(x, y)` and give it input focus.
+    ///
+    /// On Linux this drives iced's window commands (so winit renders the window);
+    /// on Windows/macOS it calls the raw non-activating show.
+    fn show_at(&self, x: i32, y: i32) -> Command<Message> {
+        #[cfg(target_os = "linux")]
+        {
+            use iced::window::Mode;
+            match self.window_id {
+                Some(id) => Command::batch([
+                    window::move_to(id, Point::new(x as f32, y as f32)),
+                    window::set_mode(id, Mode::Windowed),
+                    window::gain_focus(id),
+                ]),
+                None => Command::none(),
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let hwnd = self.our_hwnd.unwrap_or(0);
+            if hwnd != 0 {
+                unsafe { platform::show_no_activate(hwnd, x, y); }
+            }
+            Command::none()
+        }
+    }
+
+    /// Hide the picker, returning input focus to the previously-active window.
+    fn hide(&self) -> Command<Message> {
+        #[cfg(target_os = "linux")]
+        {
+            use iced::window::Mode;
+            platform::restore_focus();
+            match self.window_id {
+                Some(id) => window::set_mode(id, Mode::Hidden),
+                None => Command::none(),
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let hwnd = self.our_hwnd.unwrap_or(0);
+            if hwnd != 0 {
+                unsafe { platform::hide_window(hwnd); }
+            }
+            Command::none()
+        }
+    }
+
     fn copy(&mut self) -> Command<Message> {
         let text = match self.tab {
             Tab::Emojis => self.emoji.copy_text(),
@@ -1051,17 +1141,14 @@ impl State {
         self.copied = Some(text.clone());
 
         if self.tab == Tab::Gifs {
-            let hwnd = self.our_hwnd.unwrap_or(0);
-            if hwnd != 0 {
-                unsafe { platform::hide_window(hwnd); }
-                if let Some(entry) = self.gif.entries.get(self.gif.selected) {
-                    if !entry.gif_url.is_empty() {
-                        let url = entry.gif_url.clone();
-                        return Command::perform(
-                            async move {
-                                let bytes = crate::tabs::gif::download_image(url).await;
-                                bytes
-                            },
+            let hide_cmd = self.hide();
+            if let Some(entry) = self.gif.entries.get(self.gif.selected) {
+                if !entry.gif_url.is_empty() {
+                    let url = entry.gif_url.clone();
+                    return Command::batch([
+                        hide_cmd,
+                        Command::perform(
+                            async move { crate::tabs::gif::download_image(url).await },
                             |bytes| {
                                 if bytes.is_empty() {
                                     Message::TitleBarClose
@@ -1069,21 +1156,18 @@ impl State {
                                     Message::GifPaste(bytes)
                                 }
                             },
-                        );
-                    }
+                        ),
+                    ]);
                 }
             }
-            return Command::none();
+            return hide_cmd;
         }
 
-        if let Some(_id) = self.window_id {
-            let hwnd = self.our_hwnd.unwrap_or(0);
-            if hwnd != 0 {
-                unsafe { platform::hide_window(hwnd); }
-            }
-            Command::future(async move {
-                Message::DoType(text)
-            })
+        if self.window_id.is_some() {
+            Command::batch([
+                self.hide(),
+                Command::future(async move { Message::DoType(text) }),
+            ])
         } else {
             clipboard::write::<Message>(text)
         }

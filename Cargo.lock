@@ -1154,6 +1154,7 @@ dependencies = [
  "tray-icon",
  "windows 0.62.2",
  "winres",
+ "x11rb",
 ]
 
 [[package]]
