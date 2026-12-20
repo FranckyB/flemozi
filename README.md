@@ -9,9 +9,11 @@ Flemozi is a native Rust picker for emoji, GIFs, and text emoticons. A global sh
 
 The original project, install packages, and full upstream notes are in the [official README](https://github.com/KRTirtho/flemozi/blob/main/README.md).
 
+![Flemozi emoji picker](assets/screenshots/one.png)
+
 ## This fork
 
-This fork is mostly about getting Flemozi working natively on CachyOS. The changes below are ours.
+This fork brings the Rust picker back in line with the earlier Flutter release, and makes it work natively on CachyOS. The changes below are ours.
 
 ### Linux and CachyOS
 
