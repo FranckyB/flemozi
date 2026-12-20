@@ -8,6 +8,8 @@ pub struct Config {
     pub shortcut_ctrl: bool,
     pub shortcut_alt: bool,
     pub shortcut_shift: bool,
+    #[serde(default)]
+    pub shortcut_super: bool,
     pub shortcut_code: String,
 }
 
@@ -15,10 +17,11 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             launch_at_startup: false,
-            shortcut_ctrl: true,
-            shortcut_alt: true,
+            shortcut_ctrl: false,
+            shortcut_alt: false,
             shortcut_shift: false,
-            shortcut_code: "Period".to_string(),
+            shortcut_super: true,
+            shortcut_code: "Semicolon".to_string(),
         }
     }
 }
@@ -28,7 +31,7 @@ impl Config {
     /// * Windows — `%APPDATA%\flemozi`
     /// * macOS   — `~/Library/Application Support/flemozi`
     /// * Linux   — `$XDG_CONFIG_HOME/flemozi` (falling back to `~/.config/flemozi`)
-    fn config_dir() -> PathBuf {
+    pub(crate) fn config_dir() -> PathBuf {
         #[cfg(target_os = "windows")]
         {
             let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());

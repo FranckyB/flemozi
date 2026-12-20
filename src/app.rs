@@ -14,6 +14,7 @@ use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::TrayIconBuilder;
 
 use crate::config::Config;
+use crate::recents::Recents;
 use crate::tabs::emoji::EmojiTab;
 use crate::tabs::emoticon::EmoticonTab;
 use crate::tabs::gif::GifTab;
@@ -26,8 +27,19 @@ use crate::macos::{self as platform, HookKeyEvent};
 #[cfg(target_os = "linux")]
 use crate::linux::{self as platform, HookKeyEvent};
 
-pub(crate) const COLUMNS: usize = 10;
-pub(crate) const SPACING: f32 = 4.0;
+pub const WINDOW_WIDTH: f32 = 720.0;
+pub const WINDOW_HEIGHT: f32 = 540.0;
+pub(crate) const SIDEBAR_WIDTH: f32 = 42.0;
+pub(crate) const CONTENT_PAD: f32 = 12.0;
+pub(crate) const COLUMNS: usize = 12;
+pub(crate) const SPACING: f32 = 2.0;
+pub(crate) const SCROLLBAR_WIDTH: f32 = 4.0;
+pub(crate) const SCROLLBAR_GAP: f32 = 10.0;
+pub(crate) const EMOTICON_NAV_COLUMNS: usize = 4;
+
+pub(crate) fn content_width() -> f32 {
+    WINDOW_WIDTH - SIDEBAR_WIDTH - CONTENT_PAD * 2.0 - SCROLLBAR_WIDTH - SCROLLBAR_GAP
+}
 
 static LAST_CURSOR: Mutex<Option<Point>> = Mutex::new(None);
 #[cfg(not(target_os = "linux"))]
@@ -70,6 +82,7 @@ pub struct State {
     pub selection: Option<(usize, usize)>,
     pub search_focused: bool,
     pub config: Config,
+    pub recents: Recents,
     pub capturing_shortcut: bool,
     pub copied: Option<String>,
     pub emoji: EmojiTab,
@@ -79,6 +92,7 @@ pub struct State {
     pub window_id: Option<window::Id>,
     pub our_hwnd: Option<isize>,
     pub last_foreground: Option<isize>,
+    picker_focused: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +109,7 @@ pub enum Message {
     TitleBarDrag,
     TitleBarClose,
     HotkeyPressed(GlobalHotKeyEvent),
+    ShowRequested,
     #[cfg(not(target_os = "linux"))]
     MenuActivated(MenuEvent),
     #[cfg(target_os = "linux")]
@@ -111,6 +126,11 @@ pub enum Message {
     GifThumbnail(usize, Vec<u8>),
     GifPaste(Vec<u8>),
     FontLoaded(Result<(), iced::font::Error>),
+    WindowFocused,
+    WindowUnfocused,
+    DismissPicker,
+    FocusSearch,
+    EnsureFocus,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -124,29 +144,37 @@ pub enum Move {
 impl Flemozi {
     pub fn new() -> (Self, Command<Message>) {
         let config = Config::load();
+        let recents = Recents::load();
 
-        let state = State {
+        let mut state = State {
             query: String::new(),
             cursor: 0,
             selection: None,
             search_focused: true,
             config,
+            recents: recents.clone(),
             capturing_shortcut: false,
             copied: None,
-            emoji: EmojiTab::new(),
-            emoticon: EmoticonTab::new(),
+            emoji: EmojiTab::new(recents.emojis),
+            emoticon: EmoticonTab::new(recents.emoticons),
             gif: GifTab::new(),
             tab: Tab::Emojis,
             window_id: None,
             our_hwnd: None,
             last_foreground: None,
+            picker_focused: false,
         };
 
         let cmd = window::latest().map(Message::Init);
         let font_bytes: &[u8] = include_bytes!("../assets/NotoColorEmoji.ttf");
         let font_cmd = iced::font::load(font_bytes).map(Message::FontLoaded);
+        let gif_cmd = if state.tab == Tab::Gifs {
+            load_default_gifs(&mut state)
+        } else {
+            Command::none()
+        };
 
-        (Self::Loaded(state), Command::batch([cmd, font_cmd]))
+        (Self::Loaded(state), Command::batch([cmd, font_cmd, gif_cmd]))
     }
 
     pub fn title(&self) -> String {
@@ -195,6 +223,7 @@ impl Flemozi {
             }
             Message::Setup(hwnd) => {
                 state.our_hwnd = Some(hwnd);
+                platform::set_picker_window(hwnd);
                 if hwnd != 0 {
                     unsafe { platform::set_window_style(hwnd); }
                 } else {
@@ -231,26 +260,27 @@ impl Flemozi {
 
                 Command::none()
             }
-            Message::GifFetched(result) | Message::GifSearchResult(result) => {
+            Message::GifFetched(result) => {
+                match result {
+                    Ok(entries) => {
+                        state.gif.set_trending(entries);
+                        return prefetch_gif_thumbnails(state);
+                    }
+                    Err(msg) => {
+                        if state.gif.entries.is_empty() {
+                            state.gif.set_error(msg);
+                        } else {
+                            state.gif.loading = false;
+                        }
+                    }
+                }
+                Command::none()
+            }
+            Message::GifSearchResult(result) => {
                 match result {
                     Ok(entries) => {
                         state.gif.set_entries(entries);
-                        let count = 30.min(state.gif.entries.len());
-                        let mut cmds = Vec::with_capacity(count);
-                        for i in 0..count {
-                            state.gif.visible.insert(i);
-                            if let Some(entry) = state.gif.entries.get(i) {
-                                if !entry.preview_url.is_empty() {
-                                    state.gif.loading_frames.insert(i);
-                                    let url = entry.preview_url.clone();
-                                    cmds.push(Command::perform(
-                                        crate::tabs::gif::download_image(url),
-                                        move |bytes| Message::GifThumbnail(i, bytes),
-                                    ));
-                                }
-                            }
-                        }
-                        return Command::batch(cmds);
+                        return prefetch_gif_thumbnails(state);
                     }
                     Err(msg) => state.gif.set_error(msg),
                 }
@@ -267,6 +297,17 @@ impl Flemozi {
             }
             Message::GifThumbnail(index, bytes) => {
                 state.gif.loading_frames.remove(&index);
+                if bytes.is_empty() {
+                    return Command::none();
+                }
+                if let Some((width, height)) = crate::tabs::gif::gif_dimensions(&bytes) {
+                    if let Some(entry) = state.gif.entries.get_mut(index) {
+                        if entry.width == 0 || entry.height == 0 {
+                            entry.width = width;
+                            entry.height = height;
+                        }
+                    }
+                }
                 if let Ok(frames) = iced_gif::Frames::from_bytes(bytes) {
                     state.gif.frames.insert(index, frames);
                 }
@@ -326,12 +367,8 @@ impl Flemozi {
                                 crate::tabs::gif::search_gifs(state.query.clone()),
                                 Message::GifSearchResult,
                             );
-                        } else if state.gif.entries.is_empty() {
-                            return Command::perform(
-                                crate::tabs::gif::fetch_trending_gifs(),
-                                Message::GifFetched,
-                            );
                         }
+                        return load_default_gifs(state);
                     }
                     Tab::Settings => {
                         state.query.clear();
@@ -339,6 +376,23 @@ impl Flemozi {
                         state.selection = None;
                         state.search_focused = true;
                     }
+                }
+                Command::none()
+            }
+            Message::EnsureFocus => {
+                if platform::is_hook_active() {
+                    #[cfg(target_os = "linux")]
+                    platform::focus_picker();
+                    if let Some(id) = state.window_id {
+                        return window::gain_focus(id);
+                    }
+                }
+                Command::none()
+            }
+            Message::FocusSearch => {
+                state.search_focused = true;
+                if state.selection.is_none() {
+                    state.cursor = state.query.len();
                 }
                 Command::none()
             }
@@ -362,21 +416,39 @@ impl Flemozi {
             Message::TitleBarClose => {
                 info!("TitleBarClose: disabling hook");
                 platform::set_hook_active(false);
+                platform::picker_hidden();
+                state.picker_focused = false;
                 state.hide()
+            }
+            Message::WindowFocused => {
+                if platform::is_hook_active() {
+                    state.picker_focused = true;
+                }
+                Command::none()
+            }
+            Message::WindowUnfocused => {
+                if platform::is_hook_active() && state.picker_focused {
+                    info!("WindowUnfocused: hiding picker");
+                    return state.dismiss();
+                }
+                Command::none()
+            }
+            Message::DismissPicker => {
+                if platform::is_hook_active() {
+                    info!("DismissPicker: hiding picker");
+                    return state.dismiss();
+                }
+                Command::none()
             }
             Message::HotkeyPressed(_event) => {
                 if platform::is_hook_active() {
                     return Command::none();
                 }
-                info!("HotkeyPressed: capturing foreground window");
-                state.last_foreground = Some(platform::foreground_window());
-                info!("HotkeyPressed: activating hook");
-                platform::set_hook_active(true);
-                let (cx, cy) = platform::get_cursor_pos();
-                info!("HotkeyPressed: cursor=({cx},{cy})");
-                let (wx, wy) = platform::clamp_window_position(cx, cy, 500, 500);
-                info!("HotkeyPressed: showing window at ({wx},{wy})");
-                state.show_at(wx, wy)
+                state.show_picker()
+            }
+            Message::ShowRequested => {
+                info!("ShowRequested: opening picker from a second launch");
+                state.show_picker()
             }
             #[cfg(target_os = "linux")]
             Message::Quit => {
@@ -399,12 +471,20 @@ impl Flemozi {
                 } else if event.id().0 == "show-window" {
                     state.last_foreground = Some(platform::foreground_window());
                     platform::set_hook_active(true);
+                    platform::picker_shown();
+                    state.picker_focused = false;
                     let hwnd = state.our_hwnd.unwrap_or(0);
                     if hwnd != 0 {
                         let (cx, cy) = platform::get_cursor_pos();
-                        let (wx, wy) = platform::clamp_window_position(cx, cy, 500, 500);
+                        let (wx, wy) = platform::clamp_window_position(
+                            cx,
+                            cy,
+                            WINDOW_WIDTH as i32,
+                            WINDOW_HEIGHT as i32,
+                        );
                         info!("MenuActivated: showing window at ({wx},{wy})");
                         unsafe { platform::show_no_activate(hwnd, wx, wy); }
+                        return state.reset_for_open();
                     }
                     Command::none()
                 } else {
@@ -435,7 +515,7 @@ impl Flemozi {
                 let ok = match state.tab {
                     Tab::Emojis => {
                         if state.emoji.filtered.contains(&i) {
-                            state.emoji.selected = i;
+                            state.emoji.select_entry(i);
                             true
                         } else {
                             false
@@ -443,7 +523,7 @@ impl Flemozi {
                     }
                     Tab::Emoticons => {
                         if state.emoticon.filtered.contains(&i) {
-                            state.emoticon.selected = i;
+                            state.emoticon.select_entry(i);
                             true
                         } else {
                             false
@@ -502,10 +582,7 @@ impl Flemozi {
                         state.query.clear();
                         state.cursor = 0;
                         state.selection = None;
-                        return Command::perform(
-                            crate::tabs::gif::fetch_trending_gifs(),
-                            Message::GifFetched,
-                        );
+                        return load_default_gifs(state);
                     }
                     Tab::Settings => {}
                 }
@@ -541,14 +618,15 @@ impl Flemozi {
                 Command::none()
             }
             Message::HookKeyEvent(ev) => {
-                let HookKeyEvent { key, ctrl, shift, alt } = ev;
-                info!("HookKeyEvent: key={key:?} ctrl={ctrl} shift={shift} alt={alt}");
+                let HookKeyEvent { key, ctrl, shift, alt, super_key } = ev;
+                info!("HookKeyEvent: key={key:?} ctrl={ctrl} shift={shift} alt={alt} super={super_key}");
 
-                if state.capturing_shortcut && (ctrl || alt || shift || !matches!(key, platform::HookKey::Char(_))) {
+                if state.capturing_shortcut && (ctrl || alt || shift || super_key || !matches!(key, platform::HookKey::Char(_))) {
                     state.capturing_shortcut = false;
                     state.config.shortcut_ctrl = ctrl;
                     state.config.shortcut_alt = alt;
                     state.config.shortcut_shift = shift;
+                    state.config.shortcut_super = super_key;
                     state.config.shortcut_code = hookkey_to_code_name(&key);
                     state.register_hotkey();
                     state.config.save();
@@ -743,11 +821,15 @@ impl Flemozi {
                     }
                     platform::HookKey::Enter => {
                         platform::set_hook_active(false);
+                        platform::picker_hidden();
+                        state.picker_focused = false;
                         return state.copy();
                     }
                     platform::HookKey::Escape => {
                         if state.query.is_empty() {
                             platform::set_hook_active(false);
+                            platform::picker_hidden();
+                            state.picker_focused = false;
                             return state.hide();
                         } else {
                             state.query.clear();
@@ -803,6 +885,7 @@ impl Flemozi {
     pub fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             window::close_requests().map(|_id| Message::TitleBarClose),
+            window_focus_subscription(),
             titlebar_drag_subscription(),
             Subscription::run(external_events),
             // On X11 there is no global keyboard hook: while the picker is
@@ -843,6 +926,14 @@ fn cursor_pos() -> Option<Point> {
         .and_then(|guard| *guard)
 }
 
+fn window_focus_subscription() -> Subscription<Message> {
+    event::listen_raw(|event, _status, _window| match event {
+        iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocused),
+        iced::Event::Window(window::Event::Unfocused) => Some(Message::WindowUnfocused),
+        _ => None,
+    })
+}
+
 fn titlebar_drag_subscription() -> Subscription<Message> {
     event::listen_raw(|event, _status, _window| match event {
         iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
@@ -853,7 +944,7 @@ fn titlebar_drag_subscription() -> Subscription<Message> {
         }
         iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
             if let Some(pos) = cursor_pos() {
-                if pos.y > 0.0 && pos.y < 22.0 && pos.x < 460.0 {
+                if pos.y > 0.0 && pos.y < 24.0 && pos.x < WINDOW_WIDTH - 36.0 {
                     return Some(Message::TitleBarDrag);
                 }
             }
@@ -888,6 +979,16 @@ fn external_events() -> impl iced::futures::Stream<Item = Message> {
                 if output.try_send(Message::HookKeyEvent(key)).is_err() {
                     warn!("Hook key channel closed");
                 }
+            }
+            if platform::take_dismiss_request()
+                && output.try_send(Message::DismissPicker).is_err()
+            {
+                warn!("Dismiss channel closed");
+            }
+            if crate::instance::take_show_request()
+                && output.try_send(Message::ShowRequested).is_err()
+            {
+                warn!("Show request channel closed");
             }
             tokio::time::sleep(std::time::Duration::from_millis(4)).await;
         }
@@ -1001,6 +1102,9 @@ pub fn shortcut_display_name(config: &Config) -> String {
     if config.shortcut_shift {
         parts.push("Shift".to_string());
     }
+    if config.shortcut_super {
+        parts.push("Super".to_string());
+    }
     let key = config.shortcut_code.as_str();
     let key_name = key
         .strip_prefix("Key")
@@ -1030,6 +1134,51 @@ pub fn shortcut_display_name(config: &Config) -> String {
 }
 
 impl State {
+    fn show_picker(&mut self) -> Command<Message> {
+        info!("show_picker: capturing foreground window");
+        self.last_foreground = Some(platform::foreground_window());
+        info!("show_picker: activating hook");
+        platform::set_hook_active(true);
+        platform::picker_shown();
+        self.picker_focused = false;
+        let (cx, cy) = platform::get_cursor_pos();
+        info!("show_picker: cursor=({cx},{cy})");
+        let (wx, wy) = platform::clamp_window_position(
+            cx,
+            cy,
+            WINDOW_WIDTH as i32,
+            WINDOW_HEIGHT as i32,
+        );
+        info!("show_picker: showing window at ({wx},{wy})");
+        let reset = self.reset_for_open();
+        let focus_later = Command::perform(
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            },
+            |_| Message::EnsureFocus,
+        );
+        Command::batch([reset, self.show_at(wx, wy), focus_later])
+    }
+
+    fn reset_for_open(&mut self) -> Command<Message> {
+        self.query.clear();
+        self.cursor = 0;
+        self.selection = None;
+        self.search_focused = true;
+        self.copied = None;
+        self.emoji.saved_search = SearchState::new();
+        self.emoticon.saved_search = SearchState::new();
+        self.gif.saved_search = SearchState::new();
+        self.emoji.reset_search();
+        self.emoticon.reset_search();
+        if self.tab == Tab::Gifs {
+            load_default_gifs(self)
+        } else {
+            self.gif.apply_search("");
+            Command::none()
+        }
+    }
+
     fn register_hotkey(&self) {
         info!("register_hotkey: called");
         let c = &self.config;
@@ -1045,6 +1194,9 @@ impl State {
                 }
                 if c.shortcut_shift {
                     modifiers |= Modifiers::SHIFT;
+                }
+                if c.shortcut_super {
+                    modifiers |= Modifiers::SUPER;
                 }
                 if let Some(code) = code_name_to_code(&c.shortcut_code) {
                     let hotkey = HotKey::new(Some(modifiers), code);
@@ -1089,11 +1241,14 @@ impl State {
         {
             use iced::window::Mode;
             match self.window_id {
-                Some(id) => Command::batch([
-                    window::move_to(id, Point::new(x as f32, y as f32)),
-                    window::set_mode(id, Mode::Windowed),
-                    window::gain_focus(id),
-                ]),
+                Some(id) => {
+                    platform::focus_picker();
+                    Command::batch([
+                        window::move_to(id, Point::new(x as f32, y as f32)),
+                        window::set_mode(id, Mode::Windowed),
+                        window::gain_focus(id),
+                    ])
+                }
                 None => Command::none(),
             }
         }
@@ -1107,12 +1262,31 @@ impl State {
         }
     }
 
+    /// Hide the picker after an outside click or focus loss.
+    ///
+    /// Focus is left with whatever the user clicked, so dismissing the picker
+    /// does not yank them back to the previous app.
+    fn dismiss(&mut self) -> Command<Message> {
+        platform::set_hook_active(false);
+        platform::picker_hidden();
+        self.picker_focused = false;
+        self.hide_window_only()
+    }
+
     /// Hide the picker, returning input focus to the previously-active window.
     fn hide(&self) -> Command<Message> {
+        platform::picker_hidden();
+        #[cfg(target_os = "linux")]
+        {
+            platform::restore_focus();
+        }
+        self.hide_window_only()
+    }
+
+    fn hide_window_only(&self) -> Command<Message> {
         #[cfg(target_os = "linux")]
         {
             use iced::window::Mode;
-            platform::restore_focus();
             match self.window_id {
                 Some(id) => window::set_mode(id, Mode::Hidden),
                 None => Command::none(),
@@ -1138,6 +1312,29 @@ impl State {
         let Some(text) = text else {
             return Command::none();
         };
+
+        match self.tab {
+            Tab::Emojis => {
+                self.recents.promote_emoji(&text);
+                self.recents.save();
+                self.emoji
+                    .remember_used(self.recents.emojis.clone(), &self.query);
+            }
+            Tab::Emoticons => {
+                self.recents.promote_emoticon(&text);
+                self.recents.save();
+                self.emoticon
+                    .remember_used(self.recents.emoticons.clone(), &self.query);
+            }
+            Tab::Gifs => {
+                if let Some(entry) = self.gif.entries.get(self.gif.selected).cloned() {
+                    self.recents.record_gif(&entry);
+                    self.recents.save();
+                }
+            }
+            Tab::Settings => {}
+        }
+
         self.copied = Some(text.clone());
 
         if self.tab == Tab::Gifs {
@@ -1173,3 +1370,41 @@ impl State {
         }
     }
 }
+
+fn prefetch_gif_thumbnails(state: &mut State) -> Command<Message> {
+    let count = 30.min(state.gif.entries.len());
+    let mut cmds = Vec::with_capacity(count);
+    for i in 0..count {
+        state.gif.visible.insert(i);
+        if state.gif.frames.contains_key(&i) || state.gif.loading_frames.contains(&i) {
+            continue;
+        }
+        if let Some(entry) = state.gif.entries.get(i) {
+            if !entry.preview_url.is_empty() {
+                state.gif.loading_frames.insert(i);
+                let url = entry.preview_url.clone();
+                cmds.push(Command::perform(
+                    crate::tabs::gif::download_image(url),
+                    move |bytes| Message::GifThumbnail(i, bytes),
+                ));
+            }
+        }
+    }
+    Command::batch(cmds)
+}
+
+fn load_default_gifs(state: &mut State) -> Command<Message> {
+    let history = state.recents.gif_entries();
+    state.gif.set_recent(history);
+    state.gif.loading = state.gif.entries.is_empty();
+    state.gif.error = None;
+    let recent_cmd = prefetch_gif_thumbnails(state);
+    Command::batch([
+        recent_cmd,
+        Command::perform(
+            crate::tabs::gif::fetch_trending_gifs(),
+            Message::GifFetched,
+        ),
+    ])
+}
+

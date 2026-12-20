@@ -2,14 +2,15 @@ use std::collections::{HashMap, HashSet};
 
 use iced::widget::{self, operation, scrollable};
 use iced::Task as Command;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use crate::app::{Message, Move, SPACING, SearchState};
+use crate::app::{content_width, Message, Move, SearchState};
 
 const API_BASE: &str = "https://api.giphy.com/v1/gifs";
-const GIF_COLUMNS: usize = 2;
+pub(crate) const GIF_COLUMNS: usize = 3;
+pub(crate) const GIF_SPACING: f32 = 8.0;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(dead_code)]
 pub struct GifEntry {
     pub id: String,
@@ -18,6 +19,10 @@ pub struct GifEntry {
     pub preview_url: String,
     pub slug: String,
     pub rating: String,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
 }
 
 pub struct GifTab {
@@ -31,6 +36,31 @@ pub struct GifTab {
     pub saved_search: SearchState,
     pub loading: bool,
     pub error: Option<String>,
+    pub recent_count: usize,
+    pub searching: bool,
+    recent: Vec<GifEntry>,
+    trending: Vec<GifEntry>,
+}
+
+pub(crate) fn gif_column_width() -> f32 {
+    let gaps = (GIF_COLUMNS - 1) as f32 * GIF_SPACING;
+    ((content_width() - gaps) / GIF_COLUMNS as f32).max(1.0)
+}
+
+pub(crate) fn gif_cell_height(entry: &GifEntry, col_width: f32) -> f32 {
+    if entry.width > 0 && entry.height > 0 {
+        (col_width * entry.height as f32 / entry.width as f32).max(64.0)
+    } else {
+        col_width * 0.72
+    }
+}
+
+pub fn gif_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
 }
 
 fn move_in(filtered: &[usize], selected: &mut usize, mv: Move) -> bool {
@@ -44,8 +74,20 @@ fn move_in(filtered: &[usize], selected: &mut usize, mv: Move) -> bool {
     let next = match mv {
         Move::Up => pos.saturating_sub(GIF_COLUMNS),
         Move::Down => (pos + GIF_COLUMNS).min(len - 1),
-        Move::Left => if col > 0 { pos - 1 } else { pos },
-        Move::Right => if col + 1 < GIF_COLUMNS && pos + 1 < len { pos + 1 } else { pos },
+        Move::Left => {
+            if col > 0 {
+                pos - 1
+            } else {
+                pos
+            }
+        }
+        Move::Right => {
+            if col + 1 < GIF_COLUMNS && pos + 1 < len {
+                pos + 1
+            } else {
+                pos
+            }
+        }
     };
 
     let old_row = pos / GIF_COLUMNS;
@@ -54,15 +96,32 @@ fn move_in(filtered: &[usize], selected: &mut usize, mv: Move) -> bool {
     old_row != new_row
 }
 
-fn scroll_y(filtered: &[usize], selected: usize) -> f32 {
-    let pos = filtered.iter().position(|&i| i == selected).unwrap_or(0);
-    let row = pos / GIF_COLUMNS;
-    let content_width = 500.0 - 42.0 - 24.0;
-    let gaps = (GIF_COLUMNS - 1) as f32 * SPACING;
-    let cell_width = (content_width - gaps) / GIF_COLUMNS as f32;
-    let row_height = cell_width + SPACING;
-    let y = row as f32 * row_height;
-    (y - 120.0).max(0.0)
+fn scroll_y(entries: &[GifEntry], filtered: &[usize], selected: usize) -> f32 {
+    let col_width = gif_column_width();
+    let mut heights = [0.0f32; GIF_COLUMNS];
+
+    for &i in filtered {
+        let col = shortest_column(&heights);
+        if i == selected {
+            return (heights[col] - 80.0).max(0.0);
+        }
+        let height = entries
+            .get(i)
+            .map(|entry| gif_cell_height(entry, col_width))
+            .unwrap_or(col_width * 0.72);
+        heights[col] += height + GIF_SPACING;
+    }
+
+    0.0
+}
+
+pub(crate) fn shortest_column(heights: &[f32]) -> usize {
+    heights
+        .iter()
+        .enumerate()
+        .min_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(i, _)| i)
+        .unwrap_or(0)
 }
 
 impl GifTab {
@@ -78,17 +137,57 @@ impl GifTab {
             saved_search: SearchState::new(),
             loading: true,
             error: None,
+            recent_count: 0,
+            searching: false,
+            recent: Vec::new(),
+            trending: Vec::new(),
+        }
+    }
+
+    fn refresh_filtered(&mut self) {
+        self.filtered = (0..self.entries.len()).collect();
+        self.selected = self.filtered.first().copied().unwrap_or(0);
+        self.error = None;
+    }
+
+    fn rebuild_default(&mut self) {
+        self.searching = false;
+        self.entries = self.recent.clone();
+        self.recent_count = self.recent.len();
+        for entry in &self.trending {
+            if !self.entries.iter().any(|seen| seen.id == entry.id) {
+                self.entries.push(entry.clone());
+            }
+        }
+        self.refresh_filtered();
+        self.loading = self.trending.is_empty() && self.recent.is_empty();
+    }
+
+    pub fn set_recent(&mut self, entries: Vec<GifEntry>) {
+        self.recent = entries;
+        self.frames.clear();
+        self.loading_frames.clear();
+        self.visible.clear();
+        self.rebuild_default();
+    }
+
+    pub fn set_trending(&mut self, entries: Vec<GifEntry>) {
+        self.trending = entries;
+        if !self.searching {
+            self.rebuild_default();
+            self.loading = false;
         }
     }
 
     pub fn set_entries(&mut self, entries: Vec<GifEntry>) {
+        self.searching = true;
+        self.recent_count = 0;
         self.entries = entries;
-        self.filtered = (0..self.entries.len()).collect();
-        self.selected = self.filtered.first().copied().unwrap_or(0);
+        self.refresh_filtered();
         self.loading = false;
-        self.error = None;
         self.frames.clear();
         self.loading_frames.clear();
+        self.visible.clear();
     }
 
     pub fn set_error(&mut self, msg: String) {
@@ -100,8 +199,7 @@ impl GifTab {
 
     pub fn apply_search(&mut self, query: &str) -> bool {
         if query.trim().is_empty() {
-            self.filtered = (0..self.entries.len()).collect();
-            self.selected = self.filtered.first().copied().unwrap_or(0);
+            self.rebuild_default();
             return false;
         }
         // No local filtering — the API is the search engine.
@@ -117,7 +215,7 @@ impl GifTab {
         if self.filtered.is_empty() {
             return Command::none();
         }
-        let y = scroll_y(&self.filtered, self.selected);
+        let y = scroll_y(&self.entries, &self.filtered, self.selected);
         operation::scroll_to(
             self.scroll_id.clone(),
             scrollable::AbsoluteOffset { x: 0.0, y },
@@ -166,7 +264,34 @@ struct GiphyImages {
 
 #[derive(Deserialize)]
 struct GiphyImage {
+    #[serde(default)]
     url: String,
+    #[serde(default)]
+    width: String,
+    #[serde(default)]
+    height: String,
+}
+
+fn image_url(image: Option<&GiphyImage>) -> Option<String> {
+    image.and_then(|img| {
+        let url = img.url.trim();
+        if url.is_empty() {
+            None
+        } else {
+            Some(url.to_string())
+        }
+    })
+}
+
+fn image_size(image: Option<&GiphyImage>) -> Option<(u32, u32)> {
+    let image = image?;
+    let width = image.width.trim().parse().ok()?;
+    let height = image.height.trim().parse().ok()?;
+    if width == 0 || height == 0 {
+        None
+    } else {
+        Some((width, height))
+    }
 }
 
 // ── HTTP helpers ──
@@ -206,23 +331,28 @@ async fn get(path: &str, params: &[(&str, &str)]) -> Result<Vec<GifEntry>, Strin
     Ok(body
         .data
         .into_iter()
-        .map(|g| GifEntry {
-            id: g.id,
-            url: g.url,
-            gif_url: g
-                .images
-                .downsized
-                .or(g.images.original)
-                .map(|i| i.url)
-                .unwrap_or_default(),
-            preview_url: g
-                .images
-                .fixed_width_small
-                .or(g.images.downsized_still)
-                .map(|i| i.url)
-                .unwrap_or_default(),
-            slug: g.slug,
-            rating: g.rating,
+        .map(|g| {
+            let original_url = image_url(g.images.original.as_ref());
+            let preview_url = image_url(g.images.fixed_width_small.as_ref())
+                .or_else(|| image_url(g.images.downsized_still.as_ref()))
+                .or_else(|| original_url.clone())
+                .unwrap_or_default();
+            let (width, height) = image_size(g.images.fixed_width_small.as_ref())
+                .or_else(|| image_size(g.images.downsized.as_ref()))
+                .or_else(|| image_size(g.images.original.as_ref()))
+                .unwrap_or((0, 0));
+            GifEntry {
+                id: g.id,
+                url: g.url,
+                gif_url: image_url(g.images.downsized.as_ref())
+                    .or(original_url)
+                    .unwrap_or_default(),
+                preview_url,
+                slug: g.slug,
+                rating: g.rating,
+                width,
+                height,
+            }
         })
         .collect())
 }

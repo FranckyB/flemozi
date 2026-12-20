@@ -27,14 +27,15 @@
 //! log and degrade gracefully rather than panic.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tracing::{info, warn};
 
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, InputFocus, KEY_PRESS_EVENT,
-    KEY_RELEASE_EVENT, PropMode, Window,
+    AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, InputFocus, KeyButMask,
+    KEY_PRESS_EVENT, KEY_RELEASE_EVENT, PropMode, Window,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
@@ -65,6 +66,7 @@ pub struct HookKeyEvent {
     pub ctrl: bool,
     pub shift: bool,
     pub alt: bool,
+    pub super_key: bool,
 }
 
 // ── Hook-active flag ──
@@ -74,6 +76,161 @@ pub struct HookKeyEvent {
 // preserving the same semantics the rest of `app.rs` expects.
 
 static HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PICKER_WINDOW: AtomicU32 = AtomicU32::new(0);
+static SHOWN_AT_MS: AtomicU64 = AtomicU64::new(0);
+static SEEN_ACTIVE: AtomicBool = AtomicBool::new(false);
+static LAST_BUTTONS: AtomicU32 = AtomicU32::new(0);
+static DISMISS_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+const DISMISS_GRACE_MS: u64 = 280;
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn set_picker_window(win: isize) {
+    PICKER_WINDOW.store(win as u32, Ordering::SeqCst);
+}
+
+pub fn picker_shown() {
+    SHOWN_AT_MS.store(now_ms(), Ordering::SeqCst);
+    SEEN_ACTIVE.store(false, Ordering::SeqCst);
+    LAST_BUTTONS.store(pointer_buttons(), Ordering::SeqCst);
+    DISMISS_REQUESTED.store(false, Ordering::SeqCst);
+}
+
+pub fn picker_hidden() {
+    SEEN_ACTIVE.store(false, Ordering::SeqCst);
+    DISMISS_REQUESTED.store(false, Ordering::SeqCst);
+}
+
+pub fn take_dismiss_request() -> bool {
+    poll_dismiss();
+    DISMISS_REQUESTED.swap(false, Ordering::SeqCst)
+}
+
+fn request_dismiss() {
+    DISMISS_REQUESTED.store(true, Ordering::SeqCst);
+}
+
+fn poll_dismiss() {
+    if !HOOK_ACTIVE.load(Ordering::SeqCst) {
+        return;
+    }
+    let ours = PICKER_WINDOW.load(Ordering::SeqCst);
+    if ours == 0 {
+        return;
+    }
+
+    let buttons = pointer_buttons();
+    let previous = LAST_BUTTONS.swap(buttons, Ordering::SeqCst);
+    let pressed = buttons & !previous;
+    let elapsed = now_ms().saturating_sub(SHOWN_AT_MS.load(Ordering::SeqCst));
+
+    if pressed != 0 && elapsed >= DISMISS_GRACE_MS && !cursor_over_window(ours) {
+        info!("dismiss: click outside picker");
+        request_dismiss();
+        return;
+    }
+
+    let active = active_window() as u32;
+    if window_belongs_to_picker(active, ours) {
+        SEEN_ACTIVE.store(true, Ordering::SeqCst);
+        return;
+    }
+    if SEEN_ACTIVE.load(Ordering::SeqCst) && elapsed >= DISMISS_GRACE_MS {
+        info!("dismiss: picker lost focus");
+        request_dismiss();
+    }
+}
+
+fn pointer_buttons() -> u32 {
+    let Some(x) = x11() else { return 0 };
+    x.conn
+        .query_pointer(x.root)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .map(|p| u32::from(p.mask))
+        .unwrap_or(0)
+        & u32::from(
+            KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3,
+        )
+}
+
+fn cursor_over_window(win: u32) -> bool {
+    let Some((x, y, w, h)) = window_root_rect(win) else {
+        return false;
+    };
+    let (cx, cy) = get_cursor_pos();
+    cx >= x && cy >= y && cx < x + w && cy < y + h
+}
+
+fn window_root_rect(win: u32) -> Option<(i32, i32, i32, i32)> {
+    let x11 = x11()?;
+    let mut current = win;
+    let mut x = 0i32;
+    let mut y = 0i32;
+    let mut width = 0i32;
+    let mut height = 0i32;
+    for _ in 0..8 {
+        let geom = x11.conn.get_geometry(current).ok()?.reply().ok()?;
+        if current == win {
+            width = i32::from(geom.width);
+            height = i32::from(geom.height);
+        }
+        x += i32::from(geom.x);
+        y += i32::from(geom.y);
+        let tree = x11.conn.query_tree(current).ok()?.reply().ok()?;
+        if tree.parent == x11.root || tree.parent == 0 {
+            return Some((x, y, width, height));
+        }
+        current = tree.parent;
+    }
+    Some((x, y, width, height))
+}
+
+fn window_belongs_to_picker(active: u32, ours: u32) -> bool {
+    if active == 0 || ours == 0 {
+        return false;
+    }
+    if active == ours {
+        return true;
+    }
+    is_ancestor(ours, active) || is_ancestor(active, ours)
+}
+
+fn is_ancestor(mut win: u32, ancestor: u32) -> bool {
+    let Some(x11) = x11() else { return false };
+    for _ in 0..8 {
+        let Ok(cookie) = x11.conn.query_tree(win) else {
+            return false;
+        };
+        let Ok(tree) = cookie.reply() else {
+            return false;
+        };
+        if tree.parent == ancestor {
+            return true;
+        }
+        if tree.parent == x11.root || tree.parent == 0 {
+            return false;
+        }
+        win = tree.parent;
+    }
+    false
+}
+
+pub fn active_window() -> isize {
+    let Some(x) = x11() else { return 0 };
+    x.conn
+        .get_property(false, x.root, x.atoms.net_active_window, AtomEnum::WINDOW, 0, 1)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .and_then(|r| r.value32().and_then(|mut v| v.next()))
+        .unwrap_or(0) as isize
+}
 
 pub fn set_hook_active(active: bool) {
     HOOK_ACTIVE.store(active, Ordering::SeqCst);
@@ -115,6 +272,7 @@ pub fn from_iced_key(
     let ctrl = modifiers.control();
     let shift = modifiers.shift();
     let alt = modifiers.alt();
+    let super_key = modifiers.logo();
 
     let hook_key = match key {
         Key::Named(Named::Backspace) => HookKey::Backspace,
@@ -148,6 +306,7 @@ pub fn from_iced_key(
         ctrl,
         shift,
         alt,
+        super_key,
     })
 }
 
@@ -233,14 +392,7 @@ fn x11() -> Option<&'static X11> {
 // ── Window / screen queries ──
 
 pub fn foreground_window() -> isize {
-    let Some(x) = x11() else { return 0 };
-    let active = x
-        .conn
-        .get_property(false, x.root, x.atoms.net_active_window, AtomEnum::WINDOW, 0, 1)
-        .ok()
-        .and_then(|c| c.reply().ok())
-        .and_then(|r| r.value32().and_then(|mut v| v.next()))
-        .unwrap_or(0);
+    let active = active_window() as u32;
     info!("foreground_window: active=0x{active:x}");
     LAST_ACTIVE.store(active, Ordering::SeqCst);
     active as isize
@@ -312,6 +464,21 @@ pub unsafe fn set_window_style(win: isize) {
     );
     let _ = x.conn.flush();
     info!("set_window_style: applied EWMH hints to 0x{win:x}");
+}
+
+/// Give the picker keyboard focus so typing goes into search immediately.
+pub fn focus_picker() {
+    let Some(x) = x11() else { return };
+    let target = PICKER_WINDOW.load(Ordering::SeqCst);
+    if target == 0 {
+        return;
+    }
+    info!("focus_picker: target=0x{target:x}");
+    send_active_window(x, target);
+    let _ = x
+        .conn
+        .set_input_focus(InputFocus::PARENT, target, x11rb::CURRENT_TIME);
+    let _ = x.conn.flush();
 }
 
 /// Return input focus to the window that was active before the picker appeared.
