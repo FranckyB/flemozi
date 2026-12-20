@@ -99,6 +99,17 @@ impl EmojiTab {
         tab
     }
 
+    pub fn jump_titles(&self) -> Vec<&'static str> {
+        let mut titles = Vec::new();
+        if !self.recents.is_empty() {
+            titles.push("Recent");
+        }
+        for &(_, title) in EMOJI_CATEGORIES {
+            titles.push(title);
+        }
+        titles
+    }
+
     pub fn remember_used(&mut self, recents: Vec<String>, query: &str) {
         self.recents = recents;
         self.apply_search(query);

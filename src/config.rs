@@ -8,9 +8,18 @@ pub struct Config {
     pub shortcut_ctrl: bool,
     pub shortcut_alt: bool,
     pub shortcut_shift: bool,
-    #[serde(default)]
+    #[serde(default = "default_shortcut_super")]
     pub shortcut_super: bool,
+    #[serde(default = "default_shortcut_code")]
     pub shortcut_code: String,
+}
+
+fn default_shortcut_super() -> bool {
+    true
+}
+
+fn default_shortcut_code() -> String {
+    "Semicolon".to_string()
 }
 
 impl Default for Config {
@@ -73,10 +82,18 @@ impl Config {
 
     pub fn load() -> Self {
         let path = Self::path();
-        fs::read_to_string(&path)
+        let mut config: Self = fs::read_to_string(&path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if config.shortcut_code.trim().is_empty() {
+            config.shortcut_super = true;
+            config.shortcut_ctrl = false;
+            config.shortcut_alt = false;
+            config.shortcut_shift = false;
+            config.shortcut_code = default_shortcut_code();
+        }
+        config
     }
 
     pub fn save(&self) {

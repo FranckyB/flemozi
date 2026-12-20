@@ -2,23 +2,59 @@ use iced::widget::{button, container, scrollable, text};
 use iced::{Background, Color, Theme, border};
 use iced::theme::Palette;
 
-/// Teal accent from the old Flutter picker.
-pub const ACCENT: Color = Color::from_rgb8(0x2e, 0xc4, 0xb6);
-/// Lighter chrome for the titlebar and sidebar.
-pub const CHROME: Color = Color::from_rgb8(0x3c, 0x40, 0x48);
-/// Darker fill for the main content container.
-pub const CONTENT: Color = Color::from_rgb8(0x10, 0x11, 0x14);
+use crate::system_theme;
+
 /// Outer window corner radius.
 pub const CORNER: f32 = 12.0;
 
-/// Near-black picker chrome, darker than iced's default Discord-like gray.
+pub fn accent() -> Color {
+    system_theme::current().accent
+}
+
+fn chrome() -> Color {
+    system_theme::current().chrome
+}
+
+fn content() -> Color {
+    system_theme::current().content
+}
+
+/// Translucent while the compositor is blurring behind the picker. Without
+/// blur, raise the fill so the desktop behind it stays hard to read through.
+fn chrome_alpha() -> f32 {
+    if system_theme::blur_enabled() {
+        0.78
+    } else {
+        0.96
+    }
+}
+
+fn content_alpha() -> f32 {
+    if system_theme::blur_enabled() {
+        0.70
+    } else {
+        0.94
+    }
+}
+
+fn on_accent(accent: Color) -> Color {
+    let luminance = 0.2126 * accent.r + 0.7152 * accent.g + 0.0722 * accent.b;
+    if luminance > 0.55 {
+        Color::from_rgb8(0x12, 0x13, 0x16)
+    } else {
+        Color::WHITE
+    }
+}
+
+/// Picker colors follow the desktop color scheme when one is available.
 pub fn app_theme() -> Theme {
+    let theme = system_theme::current();
     Theme::custom(
-        "Flemozi Dark",
+        "Flemozi",
         Palette {
-            background: CONTENT,
-            text: Color::from_rgb8(0xee, 0xee, 0xee),
-            primary: ACCENT,
+            background: theme.content,
+            text: theme.text,
+            primary: theme.accent,
             success: Color::from_rgb8(0x2e, 0x7d, 0x32),
             warning: Color::from_rgb8(0xb7, 0x7e, 0x33),
             danger: Color::from_rgb8(0xc3, 0x42, 0x3f),
@@ -45,7 +81,7 @@ pub fn window_style(_theme: &Theme) -> container::Style {
 
 pub fn titlebar_style(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(CHROME.scale_alpha(0.78))),
+        background: Some(Background::Color(chrome().scale_alpha(chrome_alpha()))),
         border: border::rounded(border::Radius {
             top_left: CORNER,
             top_right: CORNER,
@@ -58,7 +94,7 @@ pub fn titlebar_style(_theme: &Theme) -> container::Style {
 
 pub fn sidebar_style(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(CHROME.scale_alpha(0.78))),
+        background: Some(Background::Color(chrome().scale_alpha(chrome_alpha()))),
         border: border::rounded(border::Radius {
             top_left: 0.0,
             top_right: 0.0,
@@ -71,7 +107,7 @@ pub fn sidebar_style(_theme: &Theme) -> container::Style {
 
 pub fn content_style(_theme: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(CONTENT.scale_alpha(0.70))),
+        background: Some(Background::Color(content().scale_alpha(content_alpha()))),
         border: border::rounded(border::Radius {
             top_left: 0.0,
             top_right: 0.0,
@@ -112,7 +148,7 @@ pub fn subtle(theme: &Theme) -> text::Style {
 
 pub fn copied_style(_theme: &Theme) -> text::Style {
     text::Style {
-        color: Some(ACCENT),
+        color: Some(accent()),
     }
 }
 
@@ -130,7 +166,7 @@ pub fn preview_style(theme: &Theme) -> container::Style {
 pub fn sidebar_active_style(_theme: &Theme, _status: button::Status) -> button::Style {
     button::Style {
         background: None,
-        text_color: ACCENT,
+        text_color: accent(),
         border: border::rounded(0),
         ..button::Style::default()
     }
@@ -146,19 +182,34 @@ pub fn sidebar_settings_style(theme: &Theme, status: button::Status) -> button::
     button::Style {
         background: bg,
         border: border::rounded(0),
-        text_color: ACCENT,
+        text_color: accent(),
+        ..button::Style::default()
+    }
+}
+
+pub fn search_clear_style(theme: &Theme, status: button::Status) -> button::Style {
+    let text = theme.palette().text;
+    let background = match status {
+        button::Status::Hovered | button::Status::Pressed => text.scale_alpha(0.22),
+        _ => text.scale_alpha(0.12),
+    };
+    button::Style {
+        background: Some(Background::Color(background)),
+        text_color: text.scale_alpha(0.8),
+        border: border::rounded(9),
         ..button::Style::default()
     }
 }
 
 pub fn close_button_style(_theme: &Theme, status: button::Status) -> button::Style {
+    let accent = accent();
     let background = match status {
-        button::Status::Hovered | button::Status::Pressed => Color::from_rgb8(0x3a, 0xd4, 0xc6),
-        _ => ACCENT,
+        button::Status::Hovered | button::Status::Pressed => accent.scale_alpha(0.85),
+        _ => accent,
     };
     button::Style {
         background: Some(Background::Color(background)),
-        text_color: Color::from_rgb8(0x12, 0x13, 0x16),
+        text_color: on_accent(accent),
         border: border::rounded(10),
         ..button::Style::default()
     }
@@ -189,9 +240,9 @@ pub fn search_bar_inactive_style(theme: &Theme) -> container::Style {
 pub fn search_underline_style(active: bool) -> impl Fn(&Theme) -> container::Style {
     move |_theme| container::Style {
         background: Some(Background::Color(if active {
-            ACCENT
+            accent()
         } else {
-            ACCENT.scale_alpha(0.55)
+            accent().scale_alpha(0.55)
         })),
         ..container::Style::default()
     }
@@ -205,7 +256,7 @@ pub fn emoticon_chip_style(selected: bool) -> impl Fn(&Theme, button::Status) ->
             _ => palette.background.weak.color,
         };
         let border_color = if selected {
-            ACCENT
+            accent()
         } else {
             palette.background.weak.text.scale_alpha(0.18)
         };
@@ -223,7 +274,7 @@ pub fn emoticon_chip_style(selected: bool) -> impl Fn(&Theme, button::Status) ->
 pub fn gif_tile_style(selected: bool) -> impl Fn(&Theme) -> container::Style {
     move |theme| {
         let border_color = if selected {
-            ACCENT
+            accent()
         } else {
             theme.extended_palette().background.weak.text.scale_alpha(0.08)
         };
@@ -236,6 +287,30 @@ pub fn gif_tile_style(selected: bool) -> impl Fn(&Theme) -> container::Style {
                 .color(border_color),
             ..container::Style::default()
         }
+    }
+}
+
+pub fn jump_active_style(_theme: &Theme, _status: button::Status) -> button::Style {
+    button::Style {
+        background: None,
+        text_color: accent(),
+        border: border::rounded(6),
+        ..button::Style::default()
+    }
+}
+
+pub fn jump_inactive_style(theme: &Theme, status: button::Status) -> button::Style {
+    let bg = match status {
+        button::Status::Hovered | button::Status::Pressed => Some(Background::Color(
+            theme.palette().text.scale_alpha(0.08),
+        )),
+        _ => None,
+    };
+    button::Style {
+        background: bg,
+        border: border::rounded(6),
+        text_color: theme.palette().text.scale_alpha(0.72),
+        ..button::Style::default()
     }
 }
 

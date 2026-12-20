@@ -38,6 +38,8 @@ pub struct GifTab {
     pub error: Option<String>,
     pub recent_count: usize,
     pub searching: bool,
+    pub categories: Vec<String>,
+    pub active_category: Option<String>,
     recent: Vec<GifEntry>,
     trending: Vec<GifEntry>,
 }
@@ -139,6 +141,8 @@ impl GifTab {
             error: None,
             recent_count: 0,
             searching: false,
+            categories: Vec::new(),
+            active_category: None,
             recent: Vec::new(),
             trending: Vec::new(),
         }
@@ -152,6 +156,7 @@ impl GifTab {
 
     fn rebuild_default(&mut self) {
         self.searching = false;
+        self.active_category = None;
         self.entries = self.recent.clone();
         self.recent_count = self.recent.len();
         for entry in &self.trending {
@@ -159,8 +164,17 @@ impl GifTab {
                 self.entries.push(entry.clone());
             }
         }
+        // Thumbnails are stored by list index. Keeping the previous frames
+        // would paint the last search results over Recent and Trending.
+        self.frames.clear();
+        self.loading_frames.clear();
+        self.visible.clear();
         self.refresh_filtered();
         self.loading = self.trending.is_empty() && self.recent.is_empty();
+    }
+
+    pub fn has_recent(&self) -> bool {
+        !self.recent.is_empty()
     }
 
     pub fn set_recent(&mut self, entries: Vec<GifEntry>) {
@@ -179,8 +193,21 @@ impl GifTab {
         }
     }
 
+    pub fn set_category_entries(&mut self, category: String, entries: Vec<GifEntry>) {
+        self.searching = true;
+        self.active_category = Some(category);
+        self.recent_count = 0;
+        self.entries = entries;
+        self.refresh_filtered();
+        self.loading = false;
+        self.frames.clear();
+        self.loading_frames.clear();
+        self.visible.clear();
+    }
+
     pub fn set_entries(&mut self, entries: Vec<GifEntry>) {
         self.searching = true;
+        self.active_category = None;
         self.recent_count = 0;
         self.entries = entries;
         self.refresh_filtered();
@@ -362,6 +389,48 @@ pub async fn download_image(url: String) -> Vec<u8> {
         return Vec::new();
     };
     resp.bytes().await.map(|b| b.to_vec()).unwrap_or_default()
+}
+
+pub async fn fetch_gif_categories() -> Result<Vec<String>, String> {
+    let key = api_key()?;
+    let url = reqwest::Url::parse_with_params(
+        &format!("{API_BASE}/categories"),
+        [("api_key", key.as_str())],
+    )
+    .map_err(|e| format!("invalid URL: {e}"))?;
+
+    let resp = reqwest::get(url)
+        .await
+        .map_err(|e| format!("HTTP request failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Giphy categories returned {}", resp.status()));
+    }
+
+    let body: GiphyCategories = resp
+        .json()
+        .await
+        .map_err(|e| format!("JSON parse failed: {e}"))?;
+    if body.meta.status != 200 {
+        return Err(format!("Giphy API error: {} ({})", body.meta.msg, body.meta.status));
+    }
+
+    Ok(body
+        .data
+        .into_iter()
+        .map(|category| category.name)
+        .filter(|name| !name.trim().is_empty())
+        .collect())
+}
+
+#[derive(Deserialize)]
+struct GiphyCategories {
+    data: Vec<GiphyCategory>,
+    meta: GiphyMeta,
+}
+
+#[derive(Deserialize)]
+struct GiphyCategory {
+    name: String,
 }
 
 pub async fn fetch_trending_gifs() -> Result<Vec<GifEntry>, String> {

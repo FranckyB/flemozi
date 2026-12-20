@@ -100,6 +100,13 @@ pub fn picker_shown() {
     SEEN_ACTIVE.store(false, Ordering::SeqCst);
     LAST_BUTTONS.store(pointer_buttons(), Ordering::SeqCst);
     DISMISS_REQUESTED.store(false, Ordering::SeqCst);
+    let win = PICKER_WINDOW.load(Ordering::SeqCst);
+    if win != 0 {
+        if let Some(x) = x11() {
+            enable_blur(x, win);
+            let _ = x.conn.flush();
+        }
+    }
 }
 
 pub fn picker_hidden() {
@@ -320,6 +327,7 @@ struct Atoms {
     net_wm_state_skip_pager: u32,
     net_wm_window_type: u32,
     net_wm_window_type_utility: u32,
+    kde_blur_behind: u32,
 }
 
 struct X11 {
@@ -370,6 +378,7 @@ fn init_x11() -> Option<X11> {
         net_wm_state_skip_pager: intern(&conn, b"_NET_WM_STATE_SKIP_PAGER")?,
         net_wm_window_type: intern(&conn, b"_NET_WM_WINDOW_TYPE")?,
         net_wm_window_type_utility: intern(&conn, b"_NET_WM_WINDOW_TYPE_UTILITY")?,
+        kde_blur_behind: intern(&conn, b"_KDE_NET_WM_BLUR_BEHIND_REGION")?,
     };
 
     let ctrl_keycode = keycode_for(&conn, XK_CONTROL_L).unwrap_or(37); // 37 = common Control_L
@@ -462,8 +471,35 @@ pub unsafe fn set_window_style(win: isize) {
             x.atoms.net_wm_state_skip_pager,
         ],
     );
+    enable_blur(x, win);
     let _ = x.conn.flush();
     info!("set_window_style: applied EWMH hints to 0x{win:x}");
+}
+
+/// Ask KWin to blur whatever shows through the transparent picker, but only
+/// when the user has blur enabled. KWin then applies their own blur strength.
+///
+/// The region is the full window rectangle. A zero-length property is treated
+/// as "whole window" by KWin, but some reads treat that empty value as unset.
+fn enable_blur(x: &X11, win: Window) {
+    if !crate::system_theme::blur_enabled() {
+        let _ = x.conn.delete_property(win, x.atoms.kde_blur_behind);
+        return;
+    }
+    let (width, height) = x
+        .conn
+        .get_geometry(win)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .map(|geom| (u32::from(geom.width), u32::from(geom.height)))
+        .unwrap_or((720, 540));
+    let _ = x.conn.change_property32(
+        PropMode::REPLACE,
+        win,
+        x.atoms.kde_blur_behind,
+        AtomEnum::CARDINAL,
+        &[0, 0, width.max(1), height.max(1)],
+    );
 }
 
 /// Give the picker keyboard focus so typing goes into search immediately.

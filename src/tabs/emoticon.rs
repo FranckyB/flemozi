@@ -78,6 +78,21 @@ impl EmoticonTab {
         tab
     }
 
+    pub fn jump_titles(&self) -> Vec<&'static str> {
+        let mut titles = Vec::new();
+        if !self.recents.is_empty() {
+            titles.push("Recent");
+        }
+        let mut seen = Vec::new();
+        for entry in &self.entries {
+            if !seen.contains(&entry.category) {
+                seen.push(entry.category);
+                titles.push(entry.category);
+            }
+        }
+        titles
+    }
+
     pub fn remember_used(&mut self, recents: Vec<String>, query: &str) {
         self.recents = recents;
         self.apply_search(query);

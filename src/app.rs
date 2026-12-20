@@ -30,6 +30,8 @@ use crate::linux::{self as platform, HookKeyEvent};
 pub const WINDOW_WIDTH: f32 = 720.0;
 pub const WINDOW_HEIGHT: f32 = 540.0;
 pub(crate) const SIDEBAR_WIDTH: f32 = 42.0;
+pub(crate) const JUMP_WIDTH: f32 = 34.0;
+pub(crate) const JUMP_GAP: f32 = 6.0;
 pub(crate) const CONTENT_PAD: f32 = 12.0;
 pub(crate) const COLUMNS: usize = 12;
 pub(crate) const SPACING: f32 = 2.0;
@@ -38,7 +40,13 @@ pub(crate) const SCROLLBAR_GAP: f32 = 10.0;
 pub(crate) const EMOTICON_NAV_COLUMNS: usize = 4;
 
 pub(crate) fn content_width() -> f32 {
-    WINDOW_WIDTH - SIDEBAR_WIDTH - CONTENT_PAD * 2.0 - SCROLLBAR_WIDTH - SCROLLBAR_GAP
+    WINDOW_WIDTH
+        - SIDEBAR_WIDTH
+        - JUMP_WIDTH
+        - JUMP_GAP
+        - CONTENT_PAD * 2.0
+        - SCROLLBAR_WIDTH
+        - SCROLLBAR_GAP
 }
 
 static LAST_CURSOR: Mutex<Option<Point>> = Mutex::new(None);
@@ -84,15 +92,21 @@ pub struct State {
     pub config: Config,
     pub recents: Recents,
     pub capturing_shortcut: bool,
+    #[cfg(target_os = "linux")]
+    pub portal_shortcut: Option<String>,
     pub copied: Option<String>,
     pub emoji: EmojiTab,
     pub emoticon: EmoticonTab,
     pub gif: GifTab,
     pub tab: Tab,
+    pub jump_index: usize,
+    pub pending_jump: Option<usize>,
     pub window_id: Option<window::Id>,
     pub our_hwnd: Option<isize>,
     pub last_foreground: Option<isize>,
     picker_focused: bool,
+    hotkey_manager: Option<GlobalHotKeyManager>,
+    registered_hotkey: Option<HotKey>,
 }
 
 #[derive(Debug, Clone)]
@@ -109,6 +123,10 @@ pub enum Message {
     TitleBarDrag,
     TitleBarClose,
     HotkeyPressed(GlobalHotKeyEvent),
+    #[cfg(target_os = "linux")]
+    PortalHotkeyPressed,
+    #[cfg(target_os = "linux")]
+    PortalShortcutChanged(String),
     ShowRequested,
     #[cfg(not(target_os = "linux"))]
     MenuActivated(MenuEvent),
@@ -121,9 +139,9 @@ pub enum Message {
     ToggleLaunchAtStartup,
     ToggleCaptureShortcut,
     GifFetched(Result<Vec<crate::tabs::gif::GifEntry>, String>),
-    GifSearchResult(Result<Vec<crate::tabs::gif::GifEntry>, String>),
+    GifSearchResult(String, Result<Vec<crate::tabs::gif::GifEntry>, String>),
     GifSearchDebounce(String),
-    GifThumbnail(usize, Vec<u8>),
+    GifThumbnail(usize, String, Vec<u8>),
     GifPaste(Vec<u8>),
     FontLoaded(Result<(), iced::font::Error>),
     WindowFocused,
@@ -131,6 +149,11 @@ pub enum Message {
     DismissPicker,
     FocusSearch,
     EnsureFocus,
+    JumpCategory(usize),
+    ApplyJump,
+    GifCategories(Result<Vec<String>, String>),
+    GifCategoryFetched(String, Result<Vec<crate::tabs::gif::GifEntry>, String>),
+    SearchPaste(Option<String>),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -154,15 +177,21 @@ impl Flemozi {
             config,
             recents: recents.clone(),
             capturing_shortcut: false,
+            #[cfg(target_os = "linux")]
+            portal_shortcut: None,
             copied: None,
             emoji: EmojiTab::new(recents.emojis),
             emoticon: EmoticonTab::new(recents.emoticons),
             gif: GifTab::new(),
             tab: Tab::Emojis,
+            jump_index: 0,
+            pending_jump: None,
             window_id: None,
             our_hwnd: None,
             last_foreground: None,
             picker_focused: false,
+            hotkey_manager: None,
+            registered_hotkey: None,
         };
 
         let cmd = window::latest().map(Message::Init);
@@ -276,7 +305,10 @@ impl Flemozi {
                 }
                 Command::none()
             }
-            Message::GifSearchResult(result) => {
+            Message::GifSearchResult(query, result) => {
+                if state.tab != Tab::Gifs || state.query != query || state.query.trim().is_empty() {
+                    return Command::none();
+                }
                 match result {
                     Ok(entries) => {
                         state.gif.set_entries(entries);
@@ -287,15 +319,20 @@ impl Flemozi {
                 Command::none()
             }
             Message::GifSearchDebounce(query) => {
-                if state.query == query {
-                    return Command::perform(
-                        crate::tabs::gif::search_gifs(query),
-                        Message::GifSearchResult,
-                    );
+                if state.tab == Tab::Gifs && state.query == query && !state.query.trim().is_empty() {
+                    return search_gifs_command(query);
                 }
                 Command::none()
             }
-            Message::GifThumbnail(index, bytes) => {
+            Message::GifThumbnail(index, url, bytes) => {
+                let still_current = state
+                    .gif
+                    .entries
+                    .get(index)
+                    .is_some_and(|entry| entry.preview_url == url);
+                if !still_current {
+                    return Command::none();
+                }
                 state.gif.loading_frames.remove(&index);
                 if bytes.is_empty() {
                     return Command::none();
@@ -341,6 +378,8 @@ impl Flemozi {
                 }
 
                 state.tab = tab;
+                state.jump_index = 0;
+                state.pending_jump = None;
 
                 match tab {
                     Tab::Emojis => {
@@ -363,10 +402,7 @@ impl Flemozi {
                         state.selection = state.gif.saved_search.selection;
                         state.search_focused = state.gif.saved_search.search_focused;
                         if !state.query.is_empty() {
-                            return Command::perform(
-                                crate::tabs::gif::search_gifs(state.query.clone()),
-                                Message::GifSearchResult,
-                            );
+                            return search_gifs_command(state.query.clone());
                         }
                         return load_default_gifs(state);
                     }
@@ -376,6 +412,36 @@ impl Flemozi {
                         state.selection = None;
                         state.search_focused = true;
                     }
+                }
+                Command::none()
+            }
+            Message::JumpCategory(index) => jump_to_category(state, index),
+            Message::ApplyJump => {
+                let Some(index) = state.pending_jump.take() else {
+                    return Command::none();
+                };
+                scroll_to_jump(state, index)
+            }
+            Message::GifCategories(result) => {
+                match result {
+                    Ok(categories) => state.gif.categories = categories,
+                    Err(err) => warn!("Giphy categories failed: {err}"),
+                }
+                Command::none()
+            }
+            Message::GifCategoryFetched(category, result) => {
+                if state.gif.active_category.as_deref() != Some(category.as_str()) {
+                    return Command::none();
+                }
+                match result {
+                    Ok(entries) => {
+                        state.gif.set_category_entries(category, entries);
+                        return Command::batch([
+                            prefetch_gif_thumbnails(state),
+                            scroll_gif_to_top(state),
+                        ]);
+                    }
+                    Err(msg) => state.gif.set_error(msg),
                 }
                 Command::none()
             }
@@ -445,6 +511,18 @@ impl Flemozi {
                     return Command::none();
                 }
                 state.show_picker()
+            }
+            #[cfg(target_os = "linux")]
+            Message::PortalHotkeyPressed => {
+                if platform::is_hook_active() {
+                    return Command::none();
+                }
+                state.show_picker()
+            }
+            #[cfg(target_os = "linux")]
+            Message::PortalShortcutChanged(trigger) => {
+                state.portal_shortcut = Some(trigger);
+                Command::none()
             }
             Message::ShowRequested => {
                 info!("ShowRequested: opening picker from a second launch");
@@ -606,8 +684,8 @@ impl Flemozi {
                                     state.gif.loading_frames.insert(i);
                                     let url = entry.preview_url.clone();
                                     return Command::perform(
-                                        crate::tabs::gif::download_image(url),
-                                        move |bytes| Message::GifThumbnail(i, bytes),
+                                        crate::tabs::gif::download_image(url.clone()),
+                                        move |bytes| Message::GifThumbnail(i, url, bytes),
                                     );
                                 }
                             }
@@ -628,21 +706,63 @@ impl Flemozi {
                     state.config.shortcut_shift = shift;
                     state.config.shortcut_super = super_key;
                     state.config.shortcut_code = hookkey_to_code_name(&key);
+                    #[cfg(target_os = "linux")]
+                    {
+                        // Drop the portal label so Settings shows the newly recorded combo
+                        // while the compositor default is being replaced.
+                        state.portal_shortcut = None;
+                    }
+                    #[cfg(target_os = "linux")]
+                    if crate::wayland_hotkey::is_active() {
+                        crate::wayland_hotkey::rebind(&state.config);
+                    } else {
+                        state.register_hotkey();
+                    }
+                    #[cfg(not(target_os = "linux"))]
                     state.register_hotkey();
                     state.config.save();
                     return Command::none();
                 }
 
                 let mut re_filter = true;
+                let mut clipboard_cmd = Command::none();
+                let clipboard_mod = ctrl || (cfg!(target_os = "macos") && super_key);
                 match key {
-                    platform::HookKey::Char(ch) if ctrl && ch == 'a' => {
+                    platform::HookKey::Char(ch) if ctrl && ch.eq_ignore_ascii_case(&'a') => {
                         state.search_focused = true;
                         state.cursor = state.query.len();
                         state.selection = Some((0, state.query.len()));
                         re_filter = false;
                     }
-                    platform::HookKey::Char(ch) if ctrl && ch == 'c' => {
+                    platform::HookKey::Char(ch)
+                        if clipboard_mod && ch.eq_ignore_ascii_case(&'c') =>
+                    {
                         state.search_focused = true;
+                        re_filter = false;
+                        if let Some(text) = state.search_copy_text() {
+                            clipboard_cmd = clipboard::write(text);
+                        }
+                    }
+                    platform::HookKey::Char(ch)
+                        if clipboard_mod && ch.eq_ignore_ascii_case(&'x') =>
+                    {
+                        state.search_focused = true;
+                        if let Some(text) = state.search_cut_text() {
+                            clipboard_cmd = clipboard::write(text);
+                        } else {
+                            re_filter = false;
+                        }
+                    }
+                    platform::HookKey::Char(ch)
+                        if clipboard_mod && ch.eq_ignore_ascii_case(&'v') =>
+                    {
+                        state.search_focused = true;
+                        return clipboard::read().map(Message::SearchPaste);
+                    }
+                    platform::HookKey::Char(_) if clipboard_mod => {
+                        // Other Ctrl shortcuts must not type the letter into search.
+                        state.search_focused = true;
+                        re_filter = false;
                     }
                     platform::HookKey::Char(ch) => {
                         state.search_focused = true;
@@ -838,41 +958,21 @@ impl Flemozi {
                         }
                     }
                 }
-                if re_filter {
-                    match state.tab {
-                        Tab::Emojis => {
-                            state.emoji.apply_search(&state.query);
-                        }
-                        Tab::Emoticons => {
-                            state.emoticon.apply_search(&state.query);
-                        }
-                        Tab::Gifs => {
-                            let empty = state.gif.apply_search(&state.query);
-                            if !state.query.is_empty() && empty {
-                                let q = state.query.clone();
-                                return Command::perform(
-                                    async {
-                                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                                        q
-                                    },
-                                    Message::GifSearchDebounce,
-                                );
-                            }
-                        }
-                        Tab::Settings => {}
-                    }
-                }
-                let sid = match state.tab {
-                    Tab::Emojis => state.emoji.scroll_id.clone(),
-                    Tab::Emoticons => state.emoticon.scroll_id.clone(),
-                    Tab::Gifs => state.gif.scroll_id.clone(),
-                    Tab::Settings => state.emoji.scroll_id.clone(),
-                };
                 info!("HookKeyEvent: handled, re_filter={re_filter}");
-                operation::scroll_to(
-                    sid,
-                    scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
-                )
+                if re_filter {
+                    Command::batch([clipboard_cmd, state.apply_search_edit()])
+                } else {
+                    clipboard_cmd
+                }
+            }
+            Message::SearchPaste(text) => {
+                let Some(text) = text else {
+                    return Command::none();
+                };
+                if !state.insert_search_paste(&text) {
+                    return Command::none();
+                }
+                state.apply_search_edit()
             }
         }
     }
@@ -989,6 +1089,20 @@ fn external_events() -> impl iced::futures::Stream<Item = Message> {
                 && output.try_send(Message::ShowRequested).is_err()
             {
                 warn!("Show request channel closed");
+            }
+            #[cfg(target_os = "linux")]
+            if crate::wayland_hotkey::take_activated()
+                && output.try_send(Message::PortalHotkeyPressed).is_err()
+            {
+                warn!("Portal hotkey channel closed");
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(trigger) = crate::wayland_hotkey::take_trigger_update()
+                && output
+                    .try_send(Message::PortalShortcutChanged(trigger))
+                    .is_err()
+            {
+                warn!("Portal shortcut channel closed");
             }
             tokio::time::sleep(std::time::Duration::from_millis(4)).await;
         }
@@ -1160,6 +1274,115 @@ impl State {
         Command::batch([reset, self.show_at(wx, wy), focus_later])
     }
 
+    fn search_selection_range(&self) -> Option<(usize, usize)> {
+        let (a, b) = self.selection?;
+        let mut lo = a.min(b).min(self.query.len());
+        let mut hi = a.max(b).min(self.query.len());
+        while lo > 0 && !self.query.is_char_boundary(lo) {
+            lo -= 1;
+        }
+        while hi < self.query.len() && !self.query.is_char_boundary(hi) {
+            hi += 1;
+        }
+        (lo < hi).then_some((lo, hi))
+    }
+
+    fn search_copy_text(&self) -> Option<String> {
+        if let Some((lo, hi)) = self.search_selection_range() {
+            Some(self.query[lo..hi].to_string())
+        } else if self.query.is_empty() {
+            None
+        } else {
+            Some(self.query.clone())
+        }
+    }
+
+    fn search_cut_text(&mut self) -> Option<String> {
+        let (lo, hi) = self.search_selection_range()?;
+        let text = self.query[lo..hi].to_string();
+        self.query.replace_range(lo..hi, "");
+        self.cursor = lo;
+        self.selection = None;
+        Some(text)
+    }
+
+    fn insert_search_paste(&mut self, text: &str) -> bool {
+        let cleaned: String = text
+            .chars()
+            .map(|ch| {
+                if ch == '\n' || ch == '\r' || ch == '\t' {
+                    ' '
+                } else {
+                    ch
+                }
+            })
+            .filter(|ch| !ch.is_control())
+            .collect();
+        if cleaned.is_empty() {
+            return false;
+        }
+
+        self.search_focused = true;
+        if let Some((lo, hi)) = self.search_selection_range() {
+            self.query.replace_range(lo..hi, "");
+            self.cursor = lo;
+            self.selection = None;
+        }
+        if self.cursor > self.query.len() {
+            self.cursor = self.query.len();
+        }
+        while self.cursor > 0 && !self.query.is_char_boundary(self.cursor) {
+            self.cursor -= 1;
+        }
+        self.query.insert_str(self.cursor, &cleaned);
+        self.cursor += cleaned.len();
+        true
+    }
+
+    fn apply_search_edit(&mut self) -> Command<Message> {
+        match self.tab {
+            Tab::Emojis => {
+                self.emoji.apply_search(&self.query);
+            }
+            Tab::Emoticons => {
+                self.emoticon.apply_search(&self.query);
+            }
+            Tab::Gifs => {
+                let empty = self.gif.apply_search(&self.query);
+                if self.query.trim().is_empty() {
+                    let thumbs = prefetch_gif_thumbnails(self);
+                    let sid = self.gif.scroll_id.clone();
+                    return Command::batch([
+                        thumbs,
+                        operation::scroll_to(
+                            sid,
+                            scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+                        ),
+                    ]);
+                }
+                if empty {
+                    let q = self.query.clone();
+                    return Command::perform(
+                        async {
+                            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                            q
+                        },
+                        Message::GifSearchDebounce,
+                    );
+                }
+            }
+            Tab::Settings => {}
+        }
+
+        let sid = match self.tab {
+            Tab::Emojis => self.emoji.scroll_id.clone(),
+            Tab::Emoticons => self.emoticon.scroll_id.clone(),
+            Tab::Gifs => self.gif.scroll_id.clone(),
+            Tab::Settings => self.emoji.scroll_id.clone(),
+        };
+        operation::scroll_to(sid, scrollable::AbsoluteOffset { x: 0.0, y: 0.0 })
+    }
+
     fn reset_for_open(&mut self) -> Command<Message> {
         self.query.clear();
         self.cursor = 0;
@@ -1179,38 +1402,65 @@ impl State {
         }
     }
 
-    fn register_hotkey(&self) {
+    fn register_hotkey(&mut self) {
         info!("register_hotkey: called");
-        let c = &self.config;
-        let manager = GlobalHotKeyManager::new();
-        match manager {
-            Ok(manager) => {
-                let mut modifiers = Modifiers::empty();
-                if c.shortcut_ctrl {
-                    modifiers |= Modifiers::CONTROL;
+        #[cfg(target_os = "linux")]
+        if crate::wayland_hotkey::session_is_wayland() && crate::wayland_hotkey::start(&self.config)
+        {
+            info!("register_hotkey: using Wayland GlobalShortcuts portal");
+            return;
+        }
+        if self.hotkey_manager.is_none() {
+            match GlobalHotKeyManager::new() {
+                Ok(manager) => self.hotkey_manager = Some(manager),
+                Err(e) => {
+                    warn!("Failed to create global hotkey manager: {e}");
+                    return;
                 }
-                if c.shortcut_alt {
-                    modifiers |= Modifiers::ALT;
-                }
-                if c.shortcut_shift {
-                    modifiers |= Modifiers::SHIFT;
-                }
-                if c.shortcut_super {
-                    modifiers |= Modifiers::SUPER;
-                }
-                if let Some(code) = code_name_to_code(&c.shortcut_code) {
-                    let hotkey = HotKey::new(Some(modifiers), code);
-                    info!("register_hotkey: registering {:?}", c.shortcut_code);
-                    match manager.register(hotkey) {
-                        Ok(()) => info!("register_hotkey: success"),
-                        Err(e) => warn!("Failed to register global hotkey: {e}"),
-                    }
-                } else {
-                    warn!("register_hotkey: unknown code {:?}", c.shortcut_code);
-                }
-                std::mem::forget(manager);
             }
-            Err(e) => warn!("Failed to create global hotkey manager: {e}"),
+        }
+        if let Some(previous) = self.registered_hotkey.take() {
+            if let Some(manager) = self.hotkey_manager.as_ref() {
+                if let Err(e) = manager.unregister(previous) {
+                    warn!("Failed to unregister previous global hotkey: {e}");
+                } else {
+                    info!("register_hotkey: unregistered previous shortcut");
+                }
+            }
+        }
+        let shortcut_ctrl = self.config.shortcut_ctrl;
+        let shortcut_alt = self.config.shortcut_alt;
+        let shortcut_shift = self.config.shortcut_shift;
+        let shortcut_super = self.config.shortcut_super;
+        let shortcut_code = self.config.shortcut_code.clone();
+        let mut modifiers = Modifiers::empty();
+        if shortcut_ctrl {
+            modifiers |= Modifiers::CONTROL;
+        }
+        if shortcut_alt {
+            modifiers |= Modifiers::ALT;
+        }
+        if shortcut_shift {
+            modifiers |= Modifiers::SHIFT;
+        }
+        if shortcut_super {
+            modifiers |= Modifiers::SUPER;
+        }
+        let Some(code) = code_name_to_code(&shortcut_code) else {
+            warn!("register_hotkey: unknown code {:?}", shortcut_code);
+            return;
+        };
+        let hotkey = HotKey::new(Some(modifiers), code);
+        info!("register_hotkey: registering {:?}", shortcut_code);
+        let Some(manager) = self.hotkey_manager.as_ref() else {
+            return;
+        };
+        match manager.register(hotkey) {
+            Ok(()) => {
+                info!("register_hotkey: success");
+                self.registered_hotkey = Some(hotkey);
+            }
+            Err(e) => warn!("Failed to register global hotkey: {e}"),
         }
     }
 
@@ -1384,13 +1634,23 @@ fn prefetch_gif_thumbnails(state: &mut State) -> Command<Message> {
                 state.gif.loading_frames.insert(i);
                 let url = entry.preview_url.clone();
                 cmds.push(Command::perform(
-                    crate::tabs::gif::download_image(url),
-                    move |bytes| Message::GifThumbnail(i, bytes),
+                    crate::tabs::gif::download_image(url.clone()),
+                    move |bytes| Message::GifThumbnail(i, url, bytes),
                 ));
             }
         }
     }
     Command::batch(cmds)
+}
+
+fn search_gifs_command(query: String) -> Command<Message> {
+    Command::perform(
+        async move {
+            let result = crate::tabs::gif::search_gifs(query.clone()).await;
+            (query, result)
+        },
+        |(query, result)| Message::GifSearchResult(query, result),
+    )
 }
 
 fn load_default_gifs(state: &mut State) -> Command<Message> {
@@ -1399,12 +1659,110 @@ fn load_default_gifs(state: &mut State) -> Command<Message> {
     state.gif.loading = state.gif.entries.is_empty();
     state.gif.error = None;
     let recent_cmd = prefetch_gif_thumbnails(state);
-    Command::batch([
+    let mut cmds = vec![
         recent_cmd,
         Command::perform(
             crate::tabs::gif::fetch_trending_gifs(),
             Message::GifFetched,
         ),
-    ])
+    ];
+    if state.gif.categories.is_empty() {
+        cmds.push(Command::perform(
+            crate::tabs::gif::fetch_gif_categories(),
+            Message::GifCategories,
+        ));
+    }
+    Command::batch(cmds)
+}
+
+fn jump_to_category(state: &mut State, index: usize) -> Command<Message> {
+    state.jump_index = index;
+    state.search_focused = false;
+
+    if state.tab == Tab::Gifs {
+        let browse_count = gif_browse_jumps(state);
+        if index >= browse_count {
+            let Some(category) = state.gif.categories.get(index - browse_count).cloned() else {
+                return Command::none();
+            };
+            state.query.clear();
+            state.cursor = 0;
+            state.selection = None;
+            state.gif.active_category = Some(category.clone());
+            state.gif.loading = true;
+            state.gif.error = None;
+            state.gif.entries.clear();
+            state.gif.filtered.clear();
+            return Command::batch([
+                scroll_gif_to_top(state),
+                Command::perform(
+                    crate::tabs::gif::search_gifs(category.clone()),
+                    move |result| Message::GifCategoryFetched(category.clone(), result),
+                ),
+            ]);
+        }
+
+        let needs_browse = state.gif.searching || !state.query.is_empty();
+        if needs_browse {
+            state.query.clear();
+            state.cursor = 0;
+            state.selection = None;
+            state.gif.apply_search("");
+            state.pending_jump = Some(index);
+            let thumbs = prefetch_gif_thumbnails(state);
+            return Command::batch([
+                thumbs,
+                Command::perform(async {}, |_| Message::ApplyJump),
+            ]);
+        }
+    } else if !state.query.is_empty() {
+        state.query.clear();
+        state.cursor = 0;
+        state.selection = None;
+        match state.tab {
+            Tab::Emojis => state.emoji.apply_search(""),
+            Tab::Emoticons => state.emoticon.apply_search(""),
+            _ => {}
+        }
+        state.pending_jump = Some(index);
+        return Command::perform(async {}, |_| Message::ApplyJump);
+    }
+
+    scroll_to_jump(state, index)
+}
+
+fn gif_browse_jumps(state: &State) -> usize {
+    let mut count = 0;
+    if state.gif.has_recent() {
+        count += 1;
+    }
+    count += 1; // Trending is always offered.
+    count
+}
+
+fn scroll_gif_to_top(state: &State) -> Command<Message> {
+    operation::scroll_to(
+        state.gif.scroll_id.clone(),
+        scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+    )
+}
+
+fn scroll_to_jump(state: &State, index: usize) -> Command<Message> {
+    let (scroll_id, section_id) = match state.tab {
+        Tab::Emojis => (
+            state.emoji.scroll_id.clone(),
+            crate::ui::section_id("emoji", index),
+        ),
+        Tab::Emoticons => (
+            state.emoticon.scroll_id.clone(),
+            crate::ui::section_id("emoticon", index),
+        ),
+        Tab::Gifs => (
+            state.gif.scroll_id.clone(),
+            crate::ui::section_id("gif", index),
+        ),
+        Tab::Settings => return Command::none(),
+    };
+    crate::ui::scroll_section_into_view(scroll_id, section_id)
 }
 

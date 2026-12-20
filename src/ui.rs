@@ -3,13 +3,14 @@ mod preview;
 mod styles;
 
 use iced::widget::{
-    button, center, column, container, mouse_area, row, scrollable, sensor, space, text, toggler, Id,
+    button, center, column, container, mouse_area, row, scrollable, sensor, space, text, tooltip,
+    toggler, Id,
 };
 use iced::font::Font;
 use iced::{Alignment, Center, ContentFit, Element, Fill, Length};
 
 use crate::app::{
-    content_width, shortcut_display_name, Message, State, Tab, COLUMNS, SCROLLBAR_GAP,
+    content_width, shortcut_display_name, Message, State, Tab, COLUMNS, JUMP_WIDTH, SCROLLBAR_GAP,
     SCROLLBAR_WIDTH, SPACING,
 };
 use crate::tabs::gif::{gif_cell_height, gif_column_width, shortest_column, GIF_COLUMNS, GIF_SPACING};
@@ -18,9 +19,10 @@ use grid::emoji_cell;
 use preview::{empty_preview as preview_empty, preview_bar};
 use styles::{
     close_button_style, content_style, copied_style, emoticon_chip_style, gif_tile_style,
-    preview_style, search_bar_active_style, search_bar_inactive_style, search_underline_style,
-    selected_text_style, sidebar_active_style, sidebar_inactive_style, sidebar_settings_style,
-    sidebar_style, subtle, thin_scrollbar_style, titlebar_style, window_style,
+    jump_active_style, jump_inactive_style, preview_style, search_bar_active_style,
+    search_bar_inactive_style, search_clear_style, search_underline_style, selected_text_style, sidebar_active_style,
+    sidebar_inactive_style, sidebar_settings_style, sidebar_style, subtle, thin_scrollbar_style,
+    titlebar_style, window_style,
 };
 
 pub use styles::{app_style, app_theme};
@@ -50,6 +52,253 @@ fn section_header(title: &str) -> Element<'_, Message> {
     } else {
         text(title).size(14).style(subtle).into()
     }
+}
+
+pub fn section_id(prefix: &str, index: usize) -> Id {
+    Id::from(format!("{prefix}-section-{index}"))
+}
+
+pub fn scroll_section_into_view(scroll_id: Id, section_id: Id) -> iced::Task<Message> {
+    iced::advanced::widget::operate(FindSection {
+        scroll_id,
+        section_id,
+        content_y: None,
+        section_y: None,
+    })
+}
+
+struct FindSection {
+    scroll_id: Id,
+    section_id: Id,
+    content_y: Option<f32>,
+    section_y: Option<f32>,
+}
+
+impl iced::advanced::widget::Operation<Message> for FindSection {
+    fn traverse(
+        &mut self,
+        operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Message>),
+    ) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        _bounds: iced::Rectangle,
+        content_bounds: iced::Rectangle,
+        _translation: iced::Vector,
+        _state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        if id == Some(&self.scroll_id) {
+            self.content_y = Some(content_bounds.y);
+        }
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: iced::Rectangle) {
+        if id == Some(&self.section_id) {
+            self.section_y = Some(bounds.y);
+        }
+    }
+
+    fn finish(&self) -> iced::advanced::widget::operation::Outcome<Message> {
+        match (self.content_y, self.section_y) {
+            (Some(content_y), Some(section_y)) => {
+                let y = (section_y - content_y).max(0.0);
+                iced::advanced::widget::operation::Outcome::Chain(Box::new(
+                    iced::advanced::widget::operation::scrollable::scroll_to(
+                        self.scroll_id.clone(),
+                        iced::advanced::widget::operation::scrollable::AbsoluteOffset {
+                            x: Some(0.0),
+                            y: Some(y),
+                        },
+                    ),
+                ))
+            }
+            _ => iced::advanced::widget::operation::Outcome::None,
+        }
+    }
+}
+
+fn jump_rail(state: &State) -> Element<'_, Message> {
+    let items = jump_items(state);
+    let mut buttons = column![].spacing(2).width(JUMP_WIDTH);
+    for (index, item) in items.into_iter().enumerate() {
+        let active = index == state.jump_index;
+        let icon: Element<'_, Message> = if item.emoji {
+            text(item.icon)
+                .size(16)
+                .font(Font::with_name("Noto Color Emoji"))
+                .into()
+        } else {
+            text(item.icon).size(11).into()
+        };
+        let button = button(
+            container(icon)
+                .width(Fill)
+                .height(Fill)
+                .align_x(Center)
+                .align_y(Center),
+        )
+        .on_press(Message::JumpCategory(index))
+        .style(if active {
+            jump_active_style
+        } else {
+            jump_inactive_style
+        })
+        .width(JUMP_WIDTH)
+        .height(JUMP_WIDTH)
+        .padding(0);
+
+        buttons = buttons.push(
+            tooltip(
+                button,
+                container(text(item.title.clone()).size(12))
+                    .padding(6)
+                    .style(preview_style),
+                tooltip::Position::Right,
+            )
+            .gap(6),
+        );
+    }
+
+    scrollable(buttons)
+        .width(JUMP_WIDTH)
+        .height(Fill)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new().width(0).scroller_width(0),
+        ))
+        .into()
+}
+
+struct JumpItem {
+    icon: &'static str,
+    title: String,
+    emoji: bool,
+}
+
+fn jump_items(state: &State) -> Vec<JumpItem> {
+    match state.tab {
+        Tab::Emojis => state
+            .emoji
+            .jump_titles()
+            .into_iter()
+            .map(|title| JumpItem {
+                icon: emoji_category_icon(title),
+                title: title.to_string(),
+                emoji: true,
+            })
+            .collect(),
+        Tab::Emoticons => state
+            .emoticon
+            .jump_titles()
+            .into_iter()
+            .map(|title| JumpItem {
+                icon: emoticon_category_icon(title),
+                title: title.to_string(),
+                emoji: false,
+            })
+            .collect(),
+        Tab::Gifs => {
+            let mut items = Vec::new();
+            if state.gif.has_recent() {
+                items.push(JumpItem {
+                    icon: "🕒",
+                    title: "Recent".into(),
+                    emoji: true,
+                });
+            }
+            items.push(JumpItem {
+                icon: "🔥",
+                title: "Trending".into(),
+                emoji: true,
+            });
+            for category in &state.gif.categories {
+                items.push(JumpItem {
+                    icon: gif_category_icon(category),
+                    title: category.clone(),
+                    emoji: true,
+                });
+            }
+            items
+        }
+        Tab::Settings => Vec::new(),
+    }
+}
+
+fn emoji_category_icon(title: &str) -> &'static str {
+    match title {
+        "Recent" => "🕒",
+        "Smileys" => "😀",
+        "People" => "👋",
+        "Animals & nature" => "🐻",
+        "Food & drink" => "🍔",
+        "Travel & places" => "✈️",
+        "Activities" => "⚽",
+        "Objects" => "💡",
+        "Symbols" => "🔣",
+        "Flags" => "🏳️",
+        _ => "•",
+    }
+}
+
+fn emoticon_category_icon(title: &str) -> &'static str {
+    match title {
+        "Recent" => "<3",
+        "Classic ASCII Emoticons" => ":)",
+        "Happy" => "^_^",
+        "Greeting" => "hi",
+        "Acting cute" => "♡",
+        "Sad" => ";_;",
+        "Angry" => ">:|",
+        "Surprised/Speechless" => ":O",
+        "Animals" => "^.^",
+        _ => "•",
+    }
+}
+
+fn gif_category_icon(category: &str) -> &'static str {
+    match category.to_ascii_lowercase().as_str() {
+        "actions" => "🏃",
+        "adjectives" => "💬",
+        "animals" => "🐻",
+        "anime" => "🌸",
+        "art & design" | "art" => "🎨",
+        "cartoons & comics" => "💭",
+        "celebrities" => "🌟",
+        "decades" => "📅",
+        "emotions" => "😊",
+        "fashion & beauty" => "💄",
+        "food & drink" | "food" => "🍕",
+        "gaming" => "🎮",
+        "greetings" => "👋",
+        "holidays" => "🎉",
+        "identity" => "👤",
+        "interests" => "⭐",
+        "memes" => "😹",
+        "movies" => "🎥",
+        "music" => "🎵",
+        "nature" => "🌿",
+        "news & politics" | "news" => "📰",
+        "reactions" => "😂",
+        "science" => "🔬",
+        "sports" => "⚽",
+        "stickers" => "🏷️",
+        "transportation" | "cars" => "🚗",
+        "tv" => "📺",
+        "weird" => "👽",
+        "entertainment" => "🎬",
+        "travel" => "✈️",
+        _ => "✨",
+    }
+}
+
+fn with_jump_rail<'a>(state: &'a State, scroll: Element<'a, Message>) -> Element<'a, Message> {
+    row![jump_rail(state), scroll]
+        .spacing(crate::app::JUMP_GAP)
+        .width(Fill)
+        .height(Fill)
+        .into()
 }
 
 fn search_query_view(state: &State) -> Element<'_, Message> {
@@ -92,26 +341,45 @@ fn search_query_view(state: &State) -> Element<'_, Message> {
 }
 
 fn search_field<'a>(state: &State, content: Element<'a, Message>) -> Element<'a, Message> {
-    let field = container(
-        content,
-    )
-    .padding([8, 4])
-    .width(Fill)
-    .style(if state.search_focused {
-        search_bar_active_style
-    } else {
-        search_bar_inactive_style
-    });
+    let field = container(content)
+        .padding([8, 4])
+        .width(Fill)
+        .style(if state.search_focused {
+            search_bar_active_style
+        } else {
+            search_bar_inactive_style
+        });
 
-    mouse_area(
-        column![
-            field,
-            container(space().width(Fill).height(2)).style(search_underline_style(state.search_focused)),
-        ]
-        .spacing(0)
-        .width(Fill),
-    )
-    .on_press(Message::FocusSearch)
+    let query = mouse_area(field).on_press(Message::FocusSearch);
+
+    let mut field_row = row![query]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .width(Fill);
+
+    if !state.query.is_empty() {
+        let clear = button(
+            text("\u{00d7}")
+                .size(12)
+                .width(Fill)
+                .height(Fill)
+                .align_x(Center)
+                .align_y(Center),
+        )
+        .on_press(Message::ClearSearch)
+        .style(search_clear_style)
+        .width(18)
+        .height(18)
+        .padding(0);
+        field_row = field_row.push(clear);
+    }
+
+    column![
+        field_row,
+        container(space().width(Fill).height(2)).style(search_underline_style(state.search_focused)),
+    ]
+    .spacing(0)
+    .width(Fill)
     .into()
 }
 
@@ -279,6 +547,7 @@ fn emoji_view(state: &State) -> Element<'_, Message> {
     } else {
         let mut sections = column![].spacing(14).width(Fill);
         let mut key = 0usize;
+        let mut section_index = 0usize;
         for section in &state.emoji.sections {
             if section.indices.is_empty() {
                 continue;
@@ -288,7 +557,12 @@ fn emoji_view(state: &State) -> Element<'_, Message> {
                 key += 1;
                 cell
             });
-            sections = sections.push(section_header(section.title));
+            sections = sections.push(
+                container(section_header(section.title))
+                    .id(section_id("emoji", section_index))
+                    .width(Fill),
+            );
+            section_index += 1;
             sections = sections.push(
                 iced::widget::grid(cells)
                     .columns(COLUMNS)
@@ -300,10 +574,11 @@ fn emoji_view(state: &State) -> Element<'_, Message> {
     };
 
     let scroll = thin_scroll(grid_content, state.emoji.scroll_id.clone());
+    let body = with_jump_rail(state, scroll);
 
     let preview = preview_bar(state);
 
-    column![search, scroll, preview]
+    column![search, body, preview]
         .spacing(12)
         .padding(12)
         .width(Fill)
@@ -405,12 +680,18 @@ fn emoticons_view(state: &State) -> Element<'_, Message> {
         .into()
     } else {
         let mut sections = column![].spacing(14).width(Fill);
+        let mut section_index = 0usize;
         for section in &state.emoticon.sections {
             if section.indices.is_empty() {
                 continue;
             }
             let chips = section.indices.iter().map(|&i| emoticon_cell(state, i));
-            sections = sections.push(section_header(section.title));
+            sections = sections.push(
+                container(section_header(section.title))
+                    .id(section_id("emoticon", section_index))
+                    .width(Fill),
+            );
+            section_index += 1;
             sections = sections.push(
                 container(
                     row(chips)
@@ -427,10 +708,11 @@ fn emoticons_view(state: &State) -> Element<'_, Message> {
     };
 
     let scroll = thin_scroll(grid_content, state.emoticon.scroll_id.clone());
+    let body = with_jump_rail(state, scroll);
 
     let preview = emoticon_preview(state);
 
-    column![search, scroll, preview]
+    column![search, body, preview]
         .spacing(12)
         .padding(12)
         .width(Fill)
@@ -514,15 +796,29 @@ fn gif_browse(state: &State) -> Element<'_, Message> {
     let trending: Vec<usize> = (state.gif.recent_count..state.gif.entries.len()).collect();
     let mut sections = column![].spacing(12).width(Fill);
 
+    let mut section_index = 0usize;
     if !recent.is_empty() {
-        sections = sections.push(section_header("Recent"));
+        sections = sections.push(
+            container(section_header("Recent"))
+                .id(section_id("gif", section_index))
+                .width(Fill),
+        );
+        section_index += 1;
         sections = sections.push(gif_masonry(state, &recent));
     }
     if !trending.is_empty() {
-        sections = sections.push(section_header("Trending"));
+        sections = sections.push(
+            container(section_header("Trending"))
+                .id(section_id("gif", section_index))
+                .width(Fill),
+        );
         sections = sections.push(gif_masonry(state, &trending));
     } else {
-        sections = sections.push(section_header("Trending"));
+        sections = sections.push(
+            container(section_header("Trending"))
+                .id(section_id("gif", section_index))
+                .width(Fill),
+        );
         sections = sections.push(text("Loading GIFs...").size(14).style(subtle));
     }
 
@@ -569,8 +865,9 @@ fn gif_view(state: &State) -> Element<'_, Message> {
     };
 
     let scroll = thin_scroll(grid_content, state.gif.scroll_id.clone());
+    let body = with_jump_rail(state, scroll);
 
-    column![search, scroll]
+    column![search, body]
         .spacing(12)
         .padding(12)
         .width(Fill)
@@ -588,6 +885,13 @@ fn settings_view(state: &State) -> Element<'_, Message> {
     let shortcut_label = if state.capturing_shortcut {
         "Press shortcut...".to_string()
     } else {
+        #[cfg(target_os = "linux")]
+        if let Some(trigger) = state.portal_shortcut.as_deref().filter(|text| !text.is_empty()) {
+            trigger.to_string()
+        } else {
+            shortcut_display_name(&state.config)
+        }
+        #[cfg(not(target_os = "linux"))]
         shortcut_display_name(&state.config)
     };
     let shortcut_header = text("Global shortcut:").size(16);

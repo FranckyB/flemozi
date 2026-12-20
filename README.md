@@ -2,113 +2,51 @@
 <h1 align="center">Flemozi</h1>
 
 <p align="center">
-    A simple✨, fast⚡ and lightweight🪶 emoji picker for desktop operating systems🫶
-    <br>
-    Available for Linux🐧, Windows🪟 and macOS🍎.
+    A simple, fast, and lightweight emoji picker for the desktop.
 </p>
 
-## Highlights🚀
+Flemozi is a native Rust picker for emoji, GIFs, and text emoticons. A global shortcut opens it, the selected item is copied, and the window closes.
 
-- Native Rust app built with [Iced](https://iced.rs/), not Electron or Flutter
-- Configurable global shortcut to open the emoji picker
-- Launches on system startup, runs in the background, and can be invoked from anywhere
-- Emoji, GIF, and text-emoticon tabs, including classic ASCII faces and Japanese kaomoji
-- Copies the selected item and closes the picker
+The original project, install packages, and full upstream notes are in the [official README](https://github.com/KRTirtho/flemozi/blob/main/README.md).
+
+## This fork
+
+This fork is mostly about getting Flemozi working natively on CachyOS. The changes below are ours.
+
+### Linux and CachyOS
+
+- Linux support through X11/XWayland, including focus, hide, and paste
+- Wayland global shortcut through the desktop portal
+- Follows the Plasma color scheme, accent color, and blur setting
+- Config and recents stored in the user config directory
+- Single instance: launching again reopens the existing picker
+- Default shortcut is Meta+;
+- Shortcut can be recorded in Settings
+
+### Picker
+
 - Recents for emoji, emoticons, and GIFs
+- Emoji, emoticon, and GIF views grouped by category
+- Category jump column, including GIPHY categories
+- GIF results in a masonry layout, with recent GIFs before trending
+- Search can be cleared with the field button, and cut, copy, and paste work in search
+- Clearing a GIF search stops that search and restores Recent and Trending
+- The picker hides when it loses focus
 
-## Rust rewrite
+## Building
 
-This version is a Rust rewrite of the earlier Flutter Flemozi. The goal is to keep the picker light and native, while bringing the look and behavior back toward the previous app and the Windows emoji/kaomoji picker.
-
-### Closer to the previous version
-
-- Dark, slightly translucent window with rounded corners
-- Two-tone layout: lighter title bar and sidebar, darker content area
-- Teal accent on the active tab, settings gear, search line, and close button
-- Settings gear sits at the bottom of the sidebar
-- Search field shows a text caret when it is focused
-- Emoji, emoticon, and GIF views are grouped instead of shown as one mixed list
-- Emoticons follow Windows-style categories, with bunched strings split into separate items
-- GIF results use a masonry layout instead of a rigid equal-size grid
-- Opening the picker clears the previous search
-- Clicking outside the picker, or leaving it unfocused, hides the window
-
-### Improvements
-
-- Search results show every matching emoji, including gender variants such as person, man, and woman facepalming
-- On open, search is focused so you can type immediately
-- On Linux, the picker takes keyboard focus so typing goes into Flemozi rather than the previous app
-- Recents are stored per user and shown first in each tab
-- GIF tab shows recent GIFs first, then trending
-- Emoticon chips use a bundled font so Japanese kaomoji render correctly
-- Tighter emoji grid, thinner scrollbar, and extra space before the scrollbar
-- Linux X11/XWayland support, with config and recents under the user config directory
-
-## Installation📦
-
-<!-- Table listing all the available downloads -->
-
-| Linux                                                                   | Windows                                                       | macOS                                               |
-| ----------------------------------------------------------------------- | ------------------------------------------------------------- | --------------------------------------------------- |
-| [AppImage⚙️][AppImage]                                                   | [exe🪟][exe]                                                   | [DMG💿][dmg]                                         |
-| [Debian🍥/Ubuntu⭕][deb]                                                | WinGet🪟🌈 <br>`winget install KRTirtho.flemozi` | Homebrew🍺 (Soon)<!-- <br>`brew install flemozi` --> |
-| [Fedora🎩/OpenSuse🦎][rpm]                                              | Chocolatey🍫 (Soon)<!-- <br>`choco install flemozi`  -->       |                                                     |
-| [Tarball][tar]                                                          |                                                               |                                                     |
-| [Flatpak📦][Flatpak] <br>`flatpak install dev.krtirtho.Flemozi`                    |                                                               |                                                     |
-| [AUR🌁][AUR] <br>`yay -S flemozi`                                       |                                                               |                                                     |
-
-## Sponsor☕💘
-
-[!["Buy Me A Coffee"](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://www.buymeacoffee.com/krtirtho)
-<a href="https://patreon.com/krtirtho"><img src="https://user-images.githubusercontent.com/61944859/180249027-678b01b8-c336-451e-b147-6d84a5b9d0e7.png" width="250"/></a>
-
-## Screenshots
-![Flemozi emoji picker](/assets/screenshots/one.png)
-
-## Contributing🤝
-
-Contributions are always welcome! Please read the [contribution guidelines](CONTRIBUTING.md) first.
-
-## Building from source🛠️
-
-#### Prerequisites📋
-
-- Rust 1.85+ (edition 2024)
-
-#### Building🏗️
+Rust 1.85 or newer.
 
 ```bash
-$ git clone https://github.com/KRTirtho/flemozi.git
-$ cd flemozi
-$ cargo build --release
+cargo build --release
 ```
 
-Twemoji PNGs must exist in `assets/twemoji/` for the build-time codegen step.
+On Linux, the built binary is `target/release/flemozi`. An AppImage can be placed at `dist/Flemozi-x86_64.AppImage`.
 
-Built with [Iced](https://iced.rs/), a cross-platform GUI library for Rust.
+## Credits
 
-## Credits🙇
+Original Flemozi by [Kingkor Roy Tirtho](https://github.com/KRTirtho).
 
-- Kingkor Roy Tirtho (Developer) [@KRTirtho](https://github.com/KRTirtho)
+## License
 
-## Acknowledgements🙏
-
-- [Twitter Emoji (Twemoji)](https://twemoji.twitter.com/)
-
-
-## License📜
-
-This project is licensed under the [GPLv3](LICENSE) license.
-
-<pre align="center">
-  Copyright© 2023 Kingkor Roy Tirtho
-</pre>
-
-[AppImage]: https://github.com/KRTirtho/flemozi/releases/latest/download/Flemozi-linux-x86_64.AppImage
-[tar]: https://github.com/KRTirtho/flemozi/releases/latest
-[deb]: https://github.com/KRTirtho/flemozi/releases/latest/download/Flemozi-linux-x86_64.deb
-[rpm]: https://github.com/KRTirtho/flemozi/releases/latest/download/Flemozi-linux-x86_64.rpm
-[exe]: https://github.com/KRTirtho/flemozi/releases/latest/download/Flemozi-windows-x86_64-setup.exe
-[dmg]: https://github.com/KRTirtho/flemozi/releases/latest/download/Flemozi-macos-universal.dmg
-[AUR]: https://aur.archlinux.org/packages/flemozi
-[Flatpak]: https://flathub.org/apps/dev.krtirtho.Flemozi
+[GPLv3](LICENSE). Copyright 2023 Kingkor Roy Tirtho.

@@ -9,6 +9,7 @@ mod env;
 mod instance;
 mod recents;
 mod search;
+mod system_theme;
 mod tabs;
 
 mod ui;
@@ -18,6 +19,8 @@ mod win32;
 mod macos;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod wayland_hotkey;
 
 use app::{Flemozi, WINDOW_HEIGHT, WINDOW_WIDTH};
 
@@ -29,7 +32,10 @@ pub fn main() -> iced::Result {
     // window visibility changes, so the picker cannot hide after a selection.
     // Prefer X11/XWayland whenever an X display is available.
     #[cfg(target_os = "linux")]
-    prefer_x11_backend();
+    {
+        wayland_hotkey::remember_session();
+        prefer_x11_backend();
+    }
 
     #[cfg(target_os = "macos")]
     unsafe {

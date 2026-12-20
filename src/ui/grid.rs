@@ -37,7 +37,7 @@ pub fn emoji_cell<'a>(state: &'a State, i: usize, key: usize) -> Element<'a, Mes
             .style(move |_theme| container::Style {
                 border: border::rounded(4)
                     .width(2.0)
-                    .color(super::styles::ACCENT),
+                    .color(super::styles::accent()),
                 ..container::Style::default()
             })
             .into()
