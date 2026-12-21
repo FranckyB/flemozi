@@ -387,7 +387,10 @@ impl Flemozi {
                     state.jump_index = 0;
                     state.pending_jump = None;
                     state.search_pick = None;
-                    return state.apply_search_edit();
+                    return Command::batch([
+                        state.apply_search_edit(),
+                        scroll_content_to_top(state),
+                    ]);
                 }
 
                 let s = &mut state.query;
@@ -441,7 +444,10 @@ impl Flemozi {
                         state.selection = state.gif.saved_search.selection;
                         state.search_focused = state.gif.saved_search.search_focused;
                         if state.query.trim().is_empty() {
-                            return load_default_gifs(state);
+                            return Command::batch([
+                                load_default_gifs(state),
+                                scroll_content_to_top(state),
+                            ]);
                         }
                     }
                     Tab::Settings => {
@@ -456,9 +462,12 @@ impl Flemozi {
                     }
                 }
                 if tab != Tab::Settings && !state.query.trim().is_empty() {
-                    return state.apply_search_edit();
+                    return Command::batch([
+                        state.apply_search_edit(),
+                        scroll_content_to_top(state),
+                    ]);
                 }
-                Command::none()
+                scroll_content_to_top(state)
             }
             Message::JumpCategory(index) => jump_to_category(state, index),
             Message::ApplyJump => {
@@ -1947,6 +1956,20 @@ fn scroll_gif_to_top(state: &State) -> Command<Message> {
         state.gif.scroll_id.clone(),
         scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
     )
+}
+
+fn scroll_content_to_top(state: &State) -> Command<Message> {
+    let scroll_id = if state.combined_search() {
+        state.search_scroll_id.clone()
+    } else {
+        match state.tab {
+            Tab::Emojis => state.emoji.scroll_id.clone(),
+            Tab::Emoticons => state.emoticon.scroll_id.clone(),
+            Tab::Gifs => state.gif.scroll_id.clone(),
+            Tab::Settings => return Command::none(),
+        }
+    };
+    operation::scroll_to(scroll_id, scrollable::AbsoluteOffset { x: 0.0, y: 0.0 })
 }
 
 fn scroll_to_jump(state: &State, index: usize) -> Command<Message> {
