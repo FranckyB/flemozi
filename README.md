@@ -48,19 +48,25 @@ This fork brings the Rust picker back in line with the earlier Flutter release, 
 
 Rust 1.85 or newer.
 
+On Linux, pick one of these:
+
+To install the picker for the current user:
+
 ```bash
-cargo build --release
+./install.sh
 ```
 
-On Linux, the built binary is `target/release/flemozi`.
+The script builds the release binary and installs `flemozi` to `~/.local/bin`, with a desktop entry and icon under `~/.local/share`. Set `PREFIX` to install somewhere else.
 
-To build the AppImage:
+To build an AppImage instead:
 
 ```bash
 ./build-appimage.sh
 ```
 
 The script builds the release binary, downloads `linuxdeploy` and `appimagetool` into `dist/.appimage-tools` if needed, and writes `dist/Flemozi-x86_64.AppImage`.
+
+`cargo build --release` only writes `target/release/flemozi`. It does not install the picker.
 
 ## Credits
 
