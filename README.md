@@ -7,9 +7,13 @@
 
 Flemozi is a native Rust picker for emoji, GIFs, and text emoticons. A global shortcut opens it, the selected item is copied, and the window closes.
 
-The original project, install packages, and full upstream notes are in the [official README](https://github.com/KRTirtho/flemozi/blob/main/README.md).
+The original project and its notes are in the [official README](https://github.com/KRTirtho/flemozi/blob/main/README.md).
 
 ![Flemozi emoji picker](assets/screenshots/one.png)
+
+![Flemozi GIF picker](assets/screenshots/two.png)
+
+![Flemozi emoticon picker](assets/screenshots/three.png)
 
 ## This fork
 
@@ -48,11 +52,21 @@ Rust 1.85 or newer.
 cargo build --release
 ```
 
-On Linux, the built binary is `target/release/flemozi`. An AppImage can be placed at `dist/Flemozi-x86_64.AppImage`.
+On Linux, the built binary is `target/release/flemozi`.
+
+To build the AppImage:
+
+```bash
+./build-appimage.sh
+```
+
+The script builds the release binary, downloads `linuxdeploy` and `appimagetool` into `dist/.appimage-tools` if needed, and writes `dist/Flemozi-x86_64.AppImage`.
 
 ## Credits
 
 Original Flemozi by [Kingkor Roy Tirtho](https://github.com/KRTirtho).
+
+Linux support for the Rust picker by [Adam J. Weigold](https://github.com/aweigold), from the [aweigold/flemozi](https://github.com/aweigold/flemozi) fork.
 
 ## License
 

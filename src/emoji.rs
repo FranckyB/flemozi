@@ -20,11 +20,3 @@ impl EmojiEntry {
         }
     }
 }
-
-pub fn to_codepoints(emoji: &str) -> String {
-    emoji
-        .chars()
-        .map(|c| format!("{:X}", c as u32))
-        .collect::<Vec<_>>()
-        .join(" ")
-}

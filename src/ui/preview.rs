@@ -1,12 +1,11 @@
-use iced::widget::{column, container, row, text};
+use iced::widget::{container, row, text};
 use iced::{Alignment, Element, Fill};
 use iced::font::Font;
 use iced::widget::text::Shaping;
 
 use crate::app::{Message, State};
-use crate::emoji::to_codepoints;
 
-use super::styles::{copied_style, preview_style, subtle};
+use super::styles::{copied_style, preview_style};
 
 pub fn preview_bar(state: &State) -> Element<'_, Message> {
     let (entry, is_copied) = match state.emoji.filtered.is_empty() {
@@ -24,24 +23,16 @@ pub fn preview_bar(state: &State) -> Element<'_, Message> {
         .into();
 
     let description = text(entry.description).size(16);
-    let codepoints = text(format!("{}  ·  U+{}", entry.emoji, to_codepoints(entry.emoji)))
-        .size(12)
-        .style(subtle);
 
-    let info = column![description, codepoints].spacing(2);
+    let mut preview = row![icon, description]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .width(Fill);
+    if is_copied {
+        preview = preview.push(text("Copied to clipboard!").size(13).style(copied_style));
+    }
 
-    let status = if is_copied {
-        text("Copied to clipboard!").size(13).style(copied_style)
-    } else {
-        text("Press Enter to copy").size(13).style(subtle)
-    };
-
-    container(
-        row![icon, info, status]
-            .spacing(12)
-            .align_y(Alignment::Center)
-            .width(Fill),
-    )
+    container(preview)
     .padding(10)
     .style(preview_style)
     .into()

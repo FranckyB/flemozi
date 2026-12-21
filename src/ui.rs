@@ -686,26 +686,19 @@ fn emoticon_preview(state: &State) -> Element<'_, Message> {
     };
     let text_display = text(preview_text)
         .font(Font::with_name("Flemozi Kaomoji"))
-        .size(16);
+        .size(22);
 
-    let label = text(format!("{}  ·  {}", entry.name, entry.category))
-        .size(12)
-        .style(subtle);
+    let label = text(entry.name).size(16);
 
-    let info = column![text_display, label].spacing(2).width(Fill);
+    let mut preview = row![text_display, label]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .width(Fill);
+    if is_copied {
+        preview = preview.push(text("Copied to clipboard!").size(13).style(copied_style));
+    }
 
-    let status = if is_copied {
-        text("Copied to clipboard!").size(13).style(copied_style)
-    } else {
-        text("Press Enter to copy").size(13).style(subtle)
-    };
-
-    container(
-        row![info, status]
-            .spacing(12)
-            .align_y(Alignment::Center)
-            .width(Fill),
-    )
+    container(preview)
     .padding(10)
     .clip(true)
     .style(preview_style)
@@ -812,7 +805,7 @@ fn gif_cell(state: &State, i: usize, height: f32, combined: bool) -> Element<'_,
     .clip(true)
     .style(gif_tile_style(is_selected));
 
-    sensor(tile)
+    let tile = sensor(tile)
         .key(i)
         .on_show(move |_| {
             if combined {
@@ -820,8 +813,15 @@ fn gif_cell(state: &State, i: usize, height: f32, combined: bool) -> Element<'_,
             } else {
                 Message::Shown(i)
             }
-        })
-        .into()
+        });
+
+    if combined {
+        mouse_area(tile)
+            .on_enter(Message::HoveredHit(SearchKind::Gif, i))
+            .into()
+    } else {
+        tile.into()
+    }
 }
 
 fn gif_masonry<'a>(state: &'a State, indices: &[usize], combined: bool) -> Element<'a, Message> {
@@ -940,36 +940,7 @@ fn search_preview(state: &State) -> Element<'_, Message> {
     match state.search_pick {
         Some((SearchKind::Emoji, _)) => preview_bar(state),
         Some((SearchKind::Emoticon, _)) => emoticon_preview(state),
-        Some((SearchKind::Gif, index)) => {
-            let Some(entry) = state.gif.entries.get(index) else {
-                return preview_empty();
-            };
-            let title = if entry.slug.is_empty() {
-                "GIF".to_string()
-            } else {
-                entry.slug.replace('-', " ")
-            };
-            let is_copied = state.copied.as_deref() == Some(entry.gif_url.as_str());
-            let status = if is_copied {
-                text("Copied to clipboard!").size(13).style(copied_style)
-            } else {
-                text("Press Enter to copy").size(13).style(subtle)
-            };
-            container(
-                row![
-                    column![text(title).size(16), text("GIF").size(12).style(subtle)].spacing(2),
-                    status
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center)
-                .width(Fill),
-            )
-            .padding(10)
-            .clip(true)
-            .style(preview_style)
-            .into()
-        }
-        None => preview_empty(),
+        Some((SearchKind::Gif, _)) | None => preview_empty(),
     }
 }
 
@@ -1058,14 +1029,16 @@ fn combined_search_view(state: &State) -> Element<'_, Message> {
 
     let scroll = thin_scroll(grid_content, state.search_scroll_id.clone());
     let body = with_jump_rail(state, scroll);
-    let preview = search_preview(state);
 
-    column![search, body, preview]
-        .spacing(12)
-        .padding(12)
-        .width(Fill)
-        .height(Fill)
-        .into()
+    let mut content = column![search, body].spacing(12).padding(12).width(Fill).height(Fill);
+    if matches!(
+        state.search_pick,
+        Some((SearchKind::Emoji, _)) | Some((SearchKind::Emoticon, _))
+    ) {
+        content = content.push(search_preview(state));
+    }
+
+    content.into()
 }
 
 fn settings_view(state: &State) -> Element<'_, Message> {
