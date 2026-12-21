@@ -60,6 +60,8 @@ impl EmoticonTab {
             .iter()
             .map(|t| EmoticonEntry {
                 text: t.text,
+                name: t.name,
+                tags: t.tags,
                 category: t.category,
             })
             .collect();

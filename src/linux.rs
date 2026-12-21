@@ -18,7 +18,8 @@
 //! * **Focus / paste.** Because we take focus, we remember the previously-active
 //!   window ([`foreground_window`]), restore focus to it via [`restore_focus`],
 //!   and synthesise Ctrl+V via the XTEST extension so the paste lands in the
-//!   user's original app.
+//!   user's original app. GIFs are placed on the clipboard as image data, not
+//!   as a `file://` link.
 //! * **No system tray** (see Cargo.toml): `tray-icon` pulls GTK on Linux, which
 //!   does not integrate with the winit/iced event loop. The app lives in the
 //!   background and is summoned with the global hotkey instead.
@@ -32,11 +33,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tracing::{info, warn};
 
-use x11rb::connection::Connection;
+use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, InputFocus, KeyButMask,
-    KEY_PRESS_EVENT, KEY_RELEASE_EVENT, PropMode, Window,
+    AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt as _, CreateWindowAux,
+    EventMask, InputFocus, KeyButMask, PropMode, Property, Window, WindowClass,
+    KEY_PRESS_EVENT, KEY_RELEASE_EVENT, SELECTION_NOTIFY_EVENT,
 };
+use x11rb::protocol::Event;
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -623,11 +626,6 @@ pub unsafe fn paste_emoji(text: &str) {
 }
 
 pub unsafe fn paste_gif_file(bytes: &[u8]) {
-    // NOTE: real "paste a GIF file" on X11 requires owning the selection and
-    // offering the `text/uri-list` target, which arboard cannot do. As a
-    // best-effort first cut we drop the GIF in a temp file and paste its
-    // file:// URI as text; apps that accept a pasted path/URL will pick it up.
-    // Rich in-place GIF paste is a documented follow-up.
     info!("paste_gif_file: bytes={}", bytes.len());
     let Some(x) = x11() else { return };
 
@@ -643,8 +641,10 @@ pub unsafe fn paste_gif_file(bytes: &[u8]) {
         return;
     }
 
-    let uri = format!("file://{}", path.to_string_lossy());
-    if !set_clipboard_text(&uri) {
+    let png = gif_first_frame_png(bytes);
+    let uri_list = format!("file://{}\r\n", path.to_string_lossy()).into_bytes();
+    if !set_gif_clipboard(bytes.to_vec(), png, uri_list) {
+        warn!("paste_gif_file: failed to place the GIF on the clipboard");
         return;
     }
     std::thread::sleep(std::time::Duration::from_millis(60));
@@ -658,9 +658,312 @@ pub unsafe fn paste_gif_file(bytes: &[u8]) {
     }
     synth_paste(x);
 
-    // Clean up the temp file after a delay so the paste target can read it.
+    // Keep the file around long enough for apps that paste the file itself.
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(15));
+        std::thread::sleep(std::time::Duration::from_secs(60));
         let _ = std::fs::remove_file(&path);
     });
+}
+
+fn gif_first_frame_png(bytes: &[u8]) -> Vec<u8> {
+    let Ok(image) = image::load_from_memory(bytes) else {
+        return Vec::new();
+    };
+    let mut png = Vec::new();
+    if image
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .is_err()
+    {
+        return Vec::new();
+    }
+    png
+}
+
+#[derive(Clone, Default)]
+struct GifClipboardData {
+    gif: Vec<u8>,
+    png: Vec<u8>,
+    uri_list: Vec<u8>,
+}
+
+struct GifClipboardAtoms {
+    clipboard: u32,
+    targets: u32,
+    image_gif: u32,
+    image_png: u32,
+    uri_list: u32,
+    incr: u32,
+}
+
+struct IncrTransfer {
+    requestor: Window,
+    property: u32,
+    target: u32,
+    data: Vec<u8>,
+    offset: usize,
+    chunk: usize,
+}
+
+fn gif_clipboard_payload() -> &'static std::sync::Mutex<GifClipboardData> {
+    static PAYLOAD: OnceLock<std::sync::Mutex<GifClipboardData>> = OnceLock::new();
+    PAYLOAD.get_or_init(|| std::sync::Mutex::new(GifClipboardData::default()))
+}
+
+fn set_gif_clipboard(gif: Vec<u8>, png: Vec<u8>, uri_list: Vec<u8>) -> bool {
+    if let Ok(mut payload) = gif_clipboard_payload().lock() {
+        *payload = GifClipboardData { gif, png, uri_list };
+    } else {
+        return false;
+    }
+
+    static CLAIM: OnceLock<Option<std::sync::mpsc::Sender<std::sync::mpsc::Sender<bool>>>> =
+        OnceLock::new();
+    let Some(tx) = CLAIM.get_or_init(start_gif_clipboard).as_ref() else {
+        return false;
+    };
+    let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+    if tx.send(ack_tx).is_err() {
+        return false;
+    }
+    ack_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .unwrap_or(false)
+}
+
+fn start_gif_clipboard() -> Option<std::sync::mpsc::Sender<std::sync::mpsc::Sender<bool>>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || gif_clipboard_thread(rx, ready_tx));
+    match ready_rx.recv_timeout(std::time::Duration::from_secs(2)) {
+        Ok(true) => Some(tx),
+        _ => None,
+    }
+}
+
+fn gif_clipboard_thread(
+    rx: std::sync::mpsc::Receiver<std::sync::mpsc::Sender<bool>>,
+    ready: std::sync::mpsc::Sender<bool>,
+) {
+    let Ok((conn, screen_num)) = x11rb::connect(None) else {
+        let _ = ready.send(false);
+        return;
+    };
+    let Some(root) = conn.setup().roots.get(screen_num).map(|screen| screen.root) else {
+        let _ = ready.send(false);
+        return;
+    };
+    let Some(atoms) = gif_clipboard_atoms(&conn) else {
+        let _ = ready.send(false);
+        return;
+    };
+    let Ok(window) = conn.generate_id() else {
+        let _ = ready.send(false);
+        return;
+    };
+    if conn
+        .create_window(
+            x11rb::COPY_FROM_PARENT as u8,
+            window,
+            root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new(),
+        )
+        .is_err()
+    {
+        let _ = ready.send(false);
+        return;
+    }
+    let _ = conn.flush();
+    let _ = ready.send(true);
+
+    let mut transfers: Vec<IncrTransfer> = Vec::new();
+    loop {
+        while let Ok(ack) = rx.try_recv() {
+            let claimed = conn
+                .set_selection_owner(window, atoms.clipboard, x11rb::CURRENT_TIME)
+                .ok()
+                .and_then(|_| conn.flush().ok())
+                .and_then(|_| conn.get_selection_owner(atoms.clipboard).ok())
+                .and_then(|cookie| cookie.reply().ok())
+                .is_some_and(|reply| reply.owner == window);
+            let _ = ack.send(claimed);
+        }
+
+        match conn.poll_for_event() {
+            Ok(Some(Event::SelectionRequest(request))) => {
+                serve_gif_selection(&conn, &atoms, window, request, &mut transfers);
+            }
+            Ok(Some(Event::PropertyNotify(notify)))
+                if notify.state == Property::DELETE =>
+            {
+                advance_incr(&conn, &atoms, notify.window, notify.atom, &mut transfers);
+            }
+            Ok(Some(_)) | Ok(None) => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Err(e) => {
+                warn!("gif clipboard: X11 event loop stopped: {e}");
+                break;
+            }
+        }
+    }
+}
+
+fn gif_clipboard_atoms(conn: &RustConnection) -> Option<GifClipboardAtoms> {
+    Some(GifClipboardAtoms {
+        clipboard: intern(conn, b"CLIPBOARD")?,
+        targets: intern(conn, b"TARGETS")?,
+        image_gif: intern(conn, b"image/gif")?,
+        image_png: intern(conn, b"image/png")?,
+        uri_list: intern(conn, b"text/uri-list")?,
+        incr: intern(conn, b"INCR")?,
+    })
+}
+
+fn serve_gif_selection(
+    conn: &RustConnection,
+    atoms: &GifClipboardAtoms,
+    owner: Window,
+    request: x11rb::protocol::xproto::SelectionRequestEvent,
+    transfers: &mut Vec<IncrTransfer>,
+) {
+    let property = if request.property == 0 {
+        request.target
+    } else {
+        request.property
+    };
+    let payload = gif_clipboard_payload()
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
+
+    let mut written = false;
+    if request.target == atoms.targets {
+        let mut targets = vec![atoms.targets, atoms.image_gif, atoms.uri_list];
+        if !payload.png.is_empty() {
+            targets.push(atoms.image_png);
+        }
+        written = conn
+            .change_property32(
+                PropMode::REPLACE,
+                request.requestor,
+                property,
+                AtomEnum::ATOM,
+                &targets,
+            )
+            .is_ok();
+    } else if let Some((bytes, kind)) = gif_target_bytes(atoms, &payload, request.target) {
+        written = write_selection_bytes(
+            conn,
+            atoms,
+            request.requestor,
+            property,
+            kind,
+            bytes,
+            transfers,
+        );
+    }
+
+    let notify = x11rb::protocol::xproto::SelectionNotifyEvent {
+        response_type: SELECTION_NOTIFY_EVENT,
+        sequence: 0,
+        time: request.time,
+        requestor: request.requestor,
+        selection: request.selection,
+        target: request.target,
+        property: if written { property } else { 0 },
+    };
+    let _ = conn.send_event(false, request.requestor, EventMask::NO_EVENT, notify);
+    let _ = conn.flush();
+    let _ = owner;
+}
+
+fn gif_target_bytes<'a>(
+    atoms: &GifClipboardAtoms,
+    payload: &'a GifClipboardData,
+    target: u32,
+) -> Option<(&'a [u8], u32)> {
+    if target == atoms.image_gif && !payload.gif.is_empty() {
+        Some((&payload.gif, atoms.image_gif))
+    } else if target == atoms.image_png && !payload.png.is_empty() {
+        Some((&payload.png, atoms.image_png))
+    } else if target == atoms.uri_list && !payload.uri_list.is_empty() {
+        Some((&payload.uri_list, atoms.uri_list))
+    } else {
+        None
+    }
+}
+
+fn write_selection_bytes(
+    conn: &RustConnection,
+    atoms: &GifClipboardAtoms,
+    requestor: Window,
+    property: u32,
+    kind: u32,
+    bytes: &[u8],
+    transfers: &mut Vec<IncrTransfer>,
+) -> bool {
+    let chunk = conn.maximum_request_bytes().saturating_sub(64).max(1024);
+    if bytes.len() <= chunk {
+        return conn
+            .change_property8(PropMode::REPLACE, requestor, property, kind, bytes)
+            .is_ok();
+    }
+
+    if conn
+        .change_property32(PropMode::REPLACE, requestor, property, atoms.incr, &[bytes.len() as u32])
+        .is_err()
+    {
+        return false;
+    }
+    let _ = conn.change_window_attributes(
+        requestor,
+        &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+    );
+    transfers.push(IncrTransfer {
+        requestor,
+        property,
+        target: kind,
+        data: bytes.to_vec(),
+        offset: 0,
+        chunk,
+    });
+    true
+}
+
+fn advance_incr(
+    conn: &RustConnection,
+    atoms: &GifClipboardAtoms,
+    requestor: Window,
+    property: u32,
+    transfers: &mut Vec<IncrTransfer>,
+) {
+    let Some(index) = transfers
+        .iter()
+        .position(|transfer| transfer.requestor == requestor && transfer.property == property)
+    else {
+        return;
+    };
+    let transfer = &mut transfers[index];
+    let end = (transfer.offset + transfer.chunk).min(transfer.data.len());
+    let chunk = &transfer.data[transfer.offset..end];
+    let _ = conn.change_property8(
+        PropMode::REPLACE,
+        requestor,
+        property,
+        transfer.target,
+        chunk,
+    );
+    transfer.offset = end;
+    if chunk.is_empty() {
+        transfers.remove(index);
+    }
+    let _ = atoms;
+    let _ = conn.flush();
 }

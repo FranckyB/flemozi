@@ -61,6 +61,13 @@ pub enum Tab {
     Settings,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchKind {
+    Emoji,
+    Emoticon,
+    Gif,
+}
+
 #[derive(Debug, Clone)]
 pub struct SearchState {
     pub query: String,
@@ -101,6 +108,8 @@ pub struct State {
     pub tab: Tab,
     pub jump_index: usize,
     pub pending_jump: Option<usize>,
+    pub search_pick: Option<(SearchKind, usize)>,
+    pub search_scroll_id: iced::widget::Id,
     pub window_id: Option<window::Id>,
     pub our_hwnd: Option<isize>,
     pub last_foreground: Option<isize>,
@@ -112,6 +121,10 @@ pub struct State {
 #[derive(Debug, Clone)]
 pub enum Message {
     Selected(usize),
+    SelectedHit(SearchKind, usize),
+    Hovered(usize),
+    HoveredHit(SearchKind, usize),
+    GifShown(usize),
     #[allow(dead_code)]
     MoveSelection(Move),
     #[allow(dead_code)]
@@ -186,6 +199,8 @@ impl Flemozi {
             tab: Tab::Emojis,
             jump_index: 0,
             pending_jump: None,
+            search_pick: None,
+            search_scroll_id: iced::widget::Id::new("search-scroll"),
             window_id: None,
             our_hwnd: None,
             last_foreground: None,
@@ -293,25 +308,38 @@ impl Flemozi {
                 match result {
                     Ok(entries) => {
                         state.gif.set_trending(entries);
-                        return prefetch_gif_thumbnails(state);
+                        if state.query.trim().is_empty() && !state.gif.searching {
+                            return prefetch_gif_thumbnails(state);
+                        }
                     }
                     Err(msg) => {
-                        if state.gif.entries.is_empty() {
-                            state.gif.set_error(msg);
-                        } else {
-                            state.gif.loading = false;
+                        if state.query.trim().is_empty() {
+                            if state.gif.entries.is_empty() {
+                                state.gif.set_error(msg);
+                            } else {
+                                state.gif.loading = false;
+                            }
                         }
                     }
                 }
                 Command::none()
             }
             Message::GifSearchResult(query, result) => {
-                if state.tab != Tab::Gifs || state.query != query || state.query.trim().is_empty() {
+                if state.query != query || state.query.trim().is_empty() {
                     return Command::none();
                 }
                 match result {
                     Ok(entries) => {
                         state.gif.set_entries(entries);
+                        if state.tab == Tab::Gifs {
+                            if let Some(&index) = state.gif.filtered.first() {
+                                let _ = state.select_search_hit(SearchKind::Gif, index);
+                            } else {
+                                state.refresh_search_pick();
+                            }
+                        } else {
+                            state.refresh_search_pick();
+                        }
                         return prefetch_gif_thumbnails(state);
                     }
                     Err(msg) => state.gif.set_error(msg),
@@ -319,7 +347,7 @@ impl Flemozi {
                 Command::none()
             }
             Message::GifSearchDebounce(query) => {
-                if state.tab == Tab::Gifs && state.query == query && !state.query.trim().is_empty() {
+                if state.query == query && !state.query.trim().is_empty() {
                     return search_gifs_command(query);
                 }
                 Command::none()
@@ -351,6 +379,17 @@ impl Flemozi {
                 Command::none()
             }
             Message::TabSelected(tab) => {
+                if state.tab != Tab::Settings
+                    && tab != Tab::Settings
+                    && !state.query.trim().is_empty()
+                {
+                    state.tab = tab;
+                    state.jump_index = 0;
+                    state.pending_jump = None;
+                    state.search_pick = None;
+                    return state.apply_search_edit();
+                }
+
                 let s = &mut state.query;
                 let c = &mut state.cursor;
                 let sel = &mut state.selection;
@@ -401,17 +440,23 @@ impl Flemozi {
                         state.cursor = state.gif.saved_search.cursor;
                         state.selection = state.gif.saved_search.selection;
                         state.search_focused = state.gif.saved_search.search_focused;
-                        if !state.query.is_empty() {
-                            return search_gifs_command(state.query.clone());
+                        if state.query.trim().is_empty() {
+                            return load_default_gifs(state);
                         }
-                        return load_default_gifs(state);
                     }
                     Tab::Settings => {
                         state.query.clear();
                         state.cursor = 0;
                         state.selection = None;
                         state.search_focused = true;
+                        state.search_pick = None;
+                        state.emoji.reset_search();
+                        state.emoticon.reset_search();
+                        state.gif.apply_search("");
                     }
+                }
+                if tab != Tab::Settings && !state.query.trim().is_empty() {
+                    return state.apply_search_edit();
                 }
                 Command::none()
             }
@@ -624,6 +669,29 @@ impl Flemozi {
                     Command::none()
                 }
             }
+            Message::SelectedHit(kind, i) => {
+                if !state.select_search_hit(kind, i) {
+                    return Command::none();
+                }
+                platform::set_hook_active(false);
+                state.copy()
+            }
+            Message::Hovered(i) => {
+                match state.tab {
+                    Tab::Emojis if state.emoji.filtered.contains(&i) => {
+                        state.emoji.select_entry(i);
+                    }
+                    Tab::Emoticons if state.emoticon.filtered.contains(&i) => {
+                        state.emoticon.select_entry(i);
+                    }
+                    _ => {}
+                }
+                Command::none()
+            }
+            Message::HoveredHit(kind, i) => {
+                let _ = state.select_search_hit(kind, i);
+                Command::none()
+            }
             Message::MoveSelection(mv) => {
                 info!("MoveSelection: {mv:?}");
                 if state.move_selection(mv) {
@@ -641,32 +709,14 @@ impl Flemozi {
                 state.query.clear();
                 state.cursor = 0;
                 state.selection = None;
-                match state.tab {
-                    Tab::Emojis => {
-                        state.emoji.reset_search();
-                        return operation::scroll_to(
-                            state.emoji.scroll_id.clone(),
-                            scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
-                        );
-                    }
-                    Tab::Emoticons => {
-                        state.emoticon.reset_search();
-                        return operation::scroll_to(
-                            state.emoticon.scroll_id.clone(),
-                            scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
-                        );
-                    }
-                    Tab::Gifs => {
-                        state.query.clear();
-                        state.cursor = 0;
-                        state.selection = None;
-                        return load_default_gifs(state);
-                    }
-                    Tab::Settings => {}
-                }
-                Command::none()
+                state.apply_search_edit()
             }
             Message::Shown(i) => {
+                if state.combined_search() {
+                    state.emoji.visible.insert(i);
+                    state.emoticon.visible.insert(i);
+                    return Command::none();
+                }
                 match state.tab {
                     Tab::Emojis => {
                         state.emoji.visible.insert(i);
@@ -675,26 +725,13 @@ impl Flemozi {
                         state.emoticon.visible.insert(i);
                     }
                     Tab::Gifs => {
-                        state.gif.visible.insert(i);
-                        if !state.gif.frames.contains_key(&i)
-                            && !state.gif.loading_frames.contains(&i)
-                        {
-                            if let Some(entry) = state.gif.entries.get(i) {
-                                if !entry.preview_url.is_empty() {
-                                    state.gif.loading_frames.insert(i);
-                                    let url = entry.preview_url.clone();
-                                    return Command::perform(
-                                        crate::tabs::gif::download_image(url.clone()),
-                                        move |bytes| Message::GifThumbnail(i, url, bytes),
-                                    );
-                                }
-                            }
-                        }
+                        return state.show_gif(i);
                     }
                     Tab::Settings => {}
                 }
                 Command::none()
             }
+            Message::GifShown(i) => state.show_gif(i),
             Message::HookKeyEvent(ev) => {
                 let HookKeyEvent { key, ctrl, shift, alt, super_key } = ev;
                 info!("HookKeyEvent: key={key:?} ctrl={ctrl} shift={shift} alt={alt} super={super_key}");
@@ -912,11 +949,15 @@ impl Flemozi {
                         state.search_focused = false;
                     }
                     platform::HookKey::Up => {
-                        let at_top = match state.tab {
-                            Tab::Emojis => state.emoji.filtered.first().is_some_and(|&f| f == state.emoji.selected),
-                            Tab::Emoticons => state.emoticon.filtered.first().is_some_and(|&f| f == state.emoticon.selected),
-                            Tab::Gifs => state.gif.filtered.first().is_some_and(|&f| f == state.gif.selected),
-                            Tab::Settings => true,
+                        let at_top = if state.combined_search() {
+                            state.search_hits().first().copied() == state.search_pick
+                        } else {
+                            match state.tab {
+                                Tab::Emojis => state.emoji.filtered.first().is_some_and(|&f| f == state.emoji.selected),
+                                Tab::Emoticons => state.emoticon.filtered.first().is_some_and(|&f| f == state.emoticon.selected),
+                                Tab::Gifs => state.gif.filtered.first().is_some_and(|&f| f == state.gif.selected),
+                                Tab::Settings => true,
+                            }
                         };
                         if at_top {
                             state.search_focused = true;
@@ -1339,48 +1380,150 @@ impl State {
         true
     }
 
-    fn apply_search_edit(&mut self) -> Command<Message> {
-        match self.tab {
-            Tab::Emojis => {
-                self.emoji.apply_search(&self.query);
+    pub fn combined_search(&self) -> bool {
+        self.tab != Tab::Settings && !self.query.trim().is_empty()
+    }
+
+    pub fn search_group_visible(&self, kind: SearchKind) -> bool {
+        match kind {
+            SearchKind::Emoji => !self.emoji.filtered.is_empty(),
+            SearchKind::Emoticon => !self.emoticon.filtered.is_empty(),
+            SearchKind::Gif => {
+                let pending =
+                    self.gif.loading && self.gif.filtered.is_empty() && self.gif.error.is_none();
+                !self.gif.filtered.is_empty() || pending || self.gif.error.is_some()
             }
-            Tab::Emoticons => {
-                self.emoticon.apply_search(&self.query);
+        }
+    }
+
+    pub fn search_groups(&self) -> Vec<SearchKind> {
+        let preferred = match self.tab {
+            Tab::Emoticons => SearchKind::Emoticon,
+            Tab::Gifs => SearchKind::Gif,
+            _ => SearchKind::Emoji,
+        };
+        let mut groups = Vec::new();
+        if self.search_group_visible(preferred) {
+            groups.push(preferred);
+        }
+        for kind in [SearchKind::Emoji, SearchKind::Emoticon, SearchKind::Gif] {
+            if kind != preferred && self.search_group_visible(kind) {
+                groups.push(kind);
             }
-            Tab::Gifs => {
-                let empty = self.gif.apply_search(&self.query);
-                if self.query.trim().is_empty() {
-                    let thumbs = prefetch_gif_thumbnails(self);
-                    let sid = self.gif.scroll_id.clone();
-                    return Command::batch([
-                        thumbs,
-                        operation::scroll_to(
-                            sid,
-                            scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
-                        ),
-                    ]);
-                }
-                if empty {
-                    let q = self.query.clone();
+        }
+        groups
+    }
+
+    fn refresh_search_pick(&mut self) {
+        if let Some((kind, index)) = self.search_pick {
+            let still_there = match kind {
+                SearchKind::Emoji => self.emoji.filtered.contains(&index),
+                SearchKind::Emoticon => self.emoticon.filtered.contains(&index),
+                SearchKind::Gif => self.gif.filtered.contains(&index),
+            };
+            if still_there {
+                return;
+            }
+        }
+        self.search_pick = self.search_hits().first().copied();
+        if let Some((kind, index)) = self.search_pick {
+            let _ = self.select_search_hit(kind, index);
+        }
+    }
+
+    fn select_search_hit(&mut self, kind: SearchKind, index: usize) -> bool {
+        let ok = match kind {
+            SearchKind::Emoji => self.emoji.filtered.contains(&index),
+            SearchKind::Emoticon => self.emoticon.filtered.contains(&index),
+            SearchKind::Gif => self.gif.filtered.contains(&index),
+        };
+        if !ok {
+            return false;
+        }
+        self.search_pick = Some((kind, index));
+        match kind {
+            SearchKind::Emoji => self.emoji.select_entry(index),
+            SearchKind::Emoticon => self.emoticon.select_entry(index),
+            SearchKind::Gif => self.gif.selected = index,
+        }
+        true
+    }
+
+    fn search_hits(&self) -> Vec<(SearchKind, usize)> {
+        let mut hits = Vec::new();
+        for kind in self.search_groups() {
+            let indices = match kind {
+                SearchKind::Emoji => self.emoji.filtered.as_slice(),
+                SearchKind::Emoticon => self.emoticon.filtered.as_slice(),
+                SearchKind::Gif => self.gif.filtered.as_slice(),
+            };
+            hits.extend(indices.iter().copied().map(|index| (kind, index)));
+        }
+        hits
+    }
+
+    fn show_gif(&mut self, index: usize) -> Command<Message> {
+        self.gif.visible.insert(index);
+        if !self.gif.frames.contains_key(&index) && !self.gif.loading_frames.contains(&index) {
+            if let Some(entry) = self.gif.entries.get(index) {
+                if !entry.preview_url.is_empty() {
+                    self.gif.loading_frames.insert(index);
+                    let url = entry.preview_url.clone();
                     return Command::perform(
-                        async {
-                            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                            q
-                        },
-                        Message::GifSearchDebounce,
+                        crate::tabs::gif::download_image(url.clone()),
+                        move |bytes| Message::GifThumbnail(index, url, bytes),
                     );
                 }
             }
-            Tab::Settings => {}
+        }
+        Command::none()
+    }
+
+    fn apply_search_edit(&mut self) -> Command<Message> {
+        if self.tab == Tab::Settings {
+            return Command::none();
         }
 
-        let sid = match self.tab {
-            Tab::Emojis => self.emoji.scroll_id.clone(),
-            Tab::Emoticons => self.emoticon.scroll_id.clone(),
-            Tab::Gifs => self.gif.scroll_id.clone(),
-            Tab::Settings => self.emoji.scroll_id.clone(),
-        };
-        operation::scroll_to(sid, scrollable::AbsoluteOffset { x: 0.0, y: 0.0 })
+        if self.query.trim().is_empty() {
+            self.search_pick = None;
+            self.emoji.apply_search("");
+            self.emoticon.apply_search("");
+            if self.tab == Tab::Gifs {
+                return load_default_gifs(self);
+            }
+            self.gif.apply_search("");
+            let sid = match self.tab {
+                Tab::Emoticons => self.emoticon.scroll_id.clone(),
+                Tab::Gifs => self.gif.scroll_id.clone(),
+                _ => self.emoji.scroll_id.clone(),
+            };
+            return operation::scroll_to(sid, scrollable::AbsoluteOffset { x: 0.0, y: 0.0 });
+        }
+
+        self.emoji.apply_search(&self.query);
+        self.emoticon.apply_search(&self.query);
+        let needs_gif_search = self.gif.apply_search(&self.query);
+        self.refresh_search_pick();
+        self.jump_index = 0;
+
+        let scroll = operation::scroll_to(
+            self.search_scroll_id.clone(),
+            scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+        );
+        if needs_gif_search {
+            let q = self.query.clone();
+            return Command::batch([
+                scroll,
+                Command::perform(
+                    async {
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        q
+                    },
+                    Message::GifSearchDebounce,
+                ),
+            ]);
+        }
+        scroll
     }
 
     fn reset_for_open(&mut self) -> Command<Message> {
@@ -1389,6 +1532,7 @@ impl State {
         self.selection = None;
         self.search_focused = true;
         self.copied = None;
+        self.search_pick = None;
         self.emoji.saved_search = SearchState::new();
         self.emoticon.saved_search = SearchState::new();
         self.gif.saved_search = SearchState::new();
@@ -1465,6 +1609,25 @@ impl State {
     }
 
     fn move_selection(&mut self, mv: Move) -> bool {
+        if self.combined_search() {
+            let hits = self.search_hits();
+            if hits.is_empty() {
+                return false;
+            }
+            let current = self
+                .search_pick
+                .and_then(|pick| hits.iter().position(|&hit| hit == pick))
+                .unwrap_or(0);
+            let next = match mv {
+                Move::Left | Move::Up => current.saturating_sub(1),
+                Move::Right | Move::Down => (current + 1).min(hits.len() - 1),
+            };
+            if next == current && self.search_pick == Some(hits[current]) {
+                return false;
+            }
+            let (kind, index) = hits[next];
+            return self.select_search_hit(kind, index);
+        }
         match self.tab {
             Tab::Emojis => self.emoji.move_selection(mv),
             Tab::Emoticons => self.emoticon.move_selection(mv),
@@ -1474,12 +1637,29 @@ impl State {
     }
 
     fn scroll_to_selected(&self) -> Command<Message> {
+        if self.combined_search() {
+            let Some((kind, _)) = self.search_pick else {
+                return Command::none();
+            };
+            let section = self.search_group_index(kind);
+            return crate::ui::scroll_section_into_view(
+                self.search_scroll_id.clone(),
+                crate::ui::section_id("search", section),
+            );
+        }
         match self.tab {
             Tab::Emojis => self.emoji.scroll_to_selected(),
             Tab::Emoticons => self.emoticon.scroll_to_selected(),
             Tab::Gifs => self.gif.scroll_to_selected(),
             Tab::Settings => Command::none(),
         }
+    }
+
+    pub fn search_group_index(&self, kind: SearchKind) -> usize {
+        self.search_groups()
+            .iter()
+            .position(|&group| group == kind)
+            .unwrap_or(0)
     }
 
     /// Show the picker at screen coordinates `(x, y)` and give it input focus.
@@ -1553,7 +1733,25 @@ impl State {
     }
 
     fn copy(&mut self) -> Command<Message> {
-        let text = match self.tab {
+        if self.combined_search() {
+            let Some((kind, index)) = self.search_pick else {
+                return Command::none();
+            };
+            if !self.select_search_hit(kind, index) {
+                return Command::none();
+            }
+        }
+        let copy_tab = if self.combined_search() {
+            match self.search_pick {
+                Some((SearchKind::Emoji, _)) => Tab::Emojis,
+                Some((SearchKind::Emoticon, _)) => Tab::Emoticons,
+                Some((SearchKind::Gif, _)) => Tab::Gifs,
+                None => return Command::none(),
+            }
+        } else {
+            self.tab
+        };
+        let text = match copy_tab {
             Tab::Emojis => self.emoji.copy_text(),
             Tab::Emoticons => self.emoticon.copy_text(),
             Tab::Gifs => self.gif.copy_text(),
@@ -1563,7 +1761,7 @@ impl State {
             return Command::none();
         };
 
-        match self.tab {
+        match copy_tab {
             Tab::Emojis => {
                 self.recents.promote_emoji(&text);
                 self.recents.save();
@@ -1587,7 +1785,7 @@ impl State {
 
         self.copied = Some(text.clone());
 
-        if self.tab == Tab::Gifs {
+        if copy_tab == Tab::Gifs {
             let hide_cmd = self.hide();
             if let Some(entry) = self.gif.entries.get(self.gif.selected) {
                 if !entry.gif_url.is_empty() {
@@ -1679,6 +1877,10 @@ fn jump_to_category(state: &mut State, index: usize) -> Command<Message> {
     state.jump_index = index;
     state.search_focused = false;
 
+    if state.combined_search() {
+        return scroll_to_jump(state, index);
+    }
+
     if state.tab == Tab::Gifs {
         let browse_count = gif_browse_jumps(state);
         if index >= browse_count {
@@ -1748,6 +1950,12 @@ fn scroll_gif_to_top(state: &State) -> Command<Message> {
 }
 
 fn scroll_to_jump(state: &State, index: usize) -> Command<Message> {
+    if state.combined_search() {
+        return crate::ui::scroll_section_into_view(
+            state.search_scroll_id.clone(),
+            crate::ui::section_id("search", index),
+        );
+    }
     let (scroll_id, section_id) = match state.tab {
         Tab::Emojis => (
             state.emoji.scroll_id.clone(),

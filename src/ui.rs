@@ -10,8 +10,8 @@ use iced::font::Font;
 use iced::{Alignment, Center, ContentFit, Element, Fill, Length};
 
 use crate::app::{
-    content_width, shortcut_display_name, Message, State, Tab, COLUMNS, JUMP_WIDTH, SCROLLBAR_GAP,
-    SCROLLBAR_WIDTH, SPACING,
+    content_width, shortcut_display_name, Message, SearchKind, State, Tab, COLUMNS, JUMP_WIDTH,
+    SCROLLBAR_GAP, SCROLLBAR_WIDTH, SPACING,
 };
 use crate::tabs::gif::{gif_cell_height, gif_column_width, shortest_column, GIF_COLUMNS, GIF_SPACING};
 
@@ -178,6 +178,30 @@ struct JumpItem {
 }
 
 fn jump_items(state: &State) -> Vec<JumpItem> {
+    if state.combined_search() {
+        return state
+            .search_groups()
+            .into_iter()
+            .map(|kind| match kind {
+                SearchKind::Emoji => JumpItem {
+                    icon: "😀",
+                    title: "Emojis".into(),
+                    emoji: true,
+                },
+                SearchKind::Emoticon => JumpItem {
+                    icon: ":)",
+                    title: "Emoticons".into(),
+                    emoji: false,
+                },
+                SearchKind::Gif => JumpItem {
+                    icon: "GIF",
+                    title: "Gifs".into(),
+                    emoji: false,
+                },
+            })
+            .collect();
+    }
+
     match state.tab {
         Tab::Emojis => state
             .emoji
@@ -253,6 +277,7 @@ fn emoticon_category_icon(title: &str) -> &'static str {
         "Angry" => ">:|",
         "Surprised/Speechless" => ":O",
         "Animals" => "^.^",
+        "Others" => "•ᴥ•",
         _ => "•",
     }
 }
@@ -386,11 +411,15 @@ fn search_field<'a>(state: &State, content: Element<'a, Message>) -> Element<'a,
 pub fn main_view(state: &State) -> Element<'_, Message> {
     let titlebar = titlebar_view();
     let sidebar = sidebar_view(state);
-    let content: Element<'_, Message> = match state.tab {
-        Tab::Emojis => emoji_view(state),
-        Tab::Emoticons => emoticons_view(state),
-        Tab::Gifs => gif_view(state),
-        Tab::Settings => settings_view(state),
+    let content: Element<'_, Message> = if state.combined_search() {
+        combined_search_view(state)
+    } else {
+        match state.tab {
+            Tab::Emojis => emoji_view(state),
+            Tab::Emoticons => emoticons_view(state),
+            Tab::Gifs => gif_view(state),
+            Tab::Settings => settings_view(state),
+        }
     };
 
     container(
@@ -553,7 +582,7 @@ fn emoji_view(state: &State) -> Element<'_, Message> {
                 continue;
             }
             let cells = section.indices.iter().map(|&i| {
-                let cell = emoji_cell(state, i, key);
+                let cell = emoji_cell(state, i, key, false);
                 key += 1;
                 cell
             });
@@ -586,9 +615,13 @@ fn emoji_view(state: &State) -> Element<'_, Message> {
         .into()
 }
 
-fn emoticon_cell(state: &State, i: usize) -> Element<'_, Message> {
+fn emoticon_cell(state: &State, i: usize, combined: bool) -> Element<'_, Message> {
     let entry = &state.emoticon.entries[i];
-    let is_selected = i == state.emoticon.selected && !state.search_focused;
+    let is_selected = if combined {
+        state.search_pick == Some((SearchKind::Emoticon, i)) && !state.search_focused
+    } else {
+        i == state.emoticon.selected && !state.search_focused
+    };
 
     let long = entry.text.chars().count() > 18;
     let kaomoji_font = Font::with_name("Flemozi Kaomoji");
@@ -610,16 +643,28 @@ fn emoticon_cell(state: &State, i: usize) -> Element<'_, Message> {
     let chip = button(label)
         .padding([10, 14])
         .style(emoticon_chip_style(is_selected))
-        .on_press(Message::Selected(i));
+        .on_press(if combined {
+            Message::SelectedHit(SearchKind::Emoticon, i)
+        } else {
+            Message::Selected(i)
+        });
 
-    if long {
+    let chip: Element<_> = if long {
         container(chip)
             .max_width(content_width().min(280.0))
             .clip(true)
             .into()
     } else {
         chip.into()
-    }
+    };
+
+    mouse_area(chip)
+        .on_enter(if combined {
+            Message::HoveredHit(SearchKind::Emoticon, i)
+        } else {
+            Message::Hovered(i)
+        })
+        .into()
 }
 
 fn emoticon_preview(state: &State) -> Element<'_, Message> {
@@ -643,9 +688,11 @@ fn emoticon_preview(state: &State) -> Element<'_, Message> {
         .font(Font::with_name("Flemozi Kaomoji"))
         .size(16);
 
-    let category = text(entry.category).size(12).style(subtle);
+    let label = text(format!("{}  ·  {}", entry.name, entry.category))
+        .size(12)
+        .style(subtle);
 
-    let info = column![text_display, category].spacing(2).width(Fill);
+    let info = column![text_display, label].spacing(2).width(Fill);
 
     let status = if is_copied {
         text("Copied to clipboard!").size(13).style(copied_style)
@@ -685,7 +732,7 @@ fn emoticons_view(state: &State) -> Element<'_, Message> {
             if section.indices.is_empty() {
                 continue;
             }
-            let chips = section.indices.iter().map(|&i| emoticon_cell(state, i));
+            let chips = section.indices.iter().map(|&i| emoticon_cell(state, i, false));
             sections = sections.push(
                 container(section_header(section.title))
                     .id(section_id("emoticon", section_index))
@@ -720,10 +767,14 @@ fn emoticons_view(state: &State) -> Element<'_, Message> {
         .into()
 }
 
-fn gif_cell(state: &State, i: usize, height: f32) -> Element<'_, Message> {
+fn gif_cell(state: &State, i: usize, height: f32, combined: bool) -> Element<'_, Message> {
     let is_visible = state.gif.visible.contains(&i);
     let has_frames = state.gif.frames.contains_key(&i);
-    let is_selected = i == state.gif.selected && !state.search_focused;
+    let is_selected = if combined {
+        state.search_pick == Some((SearchKind::Gif, i)) && !state.search_focused
+    } else {
+        i == state.gif.selected && !state.search_focused
+    };
 
     let cell: Element<_> = if is_visible && has_frames {
         iced_gif::gif(state.gif.frames.get(&i).unwrap())
@@ -750,7 +801,11 @@ fn gif_cell(state: &State, i: usize, height: f32) -> Element<'_, Message> {
             .height(Fill)
             .padding(0)
             .style(button::text)
-            .on_press(Message::Selected(i)),
+            .on_press(if combined {
+                Message::SelectedHit(SearchKind::Gif, i)
+            } else {
+                Message::Selected(i)
+            }),
     )
     .width(Fill)
     .height(Length::Fixed(height))
@@ -759,11 +814,17 @@ fn gif_cell(state: &State, i: usize, height: f32) -> Element<'_, Message> {
 
     sensor(tile)
         .key(i)
-        .on_show(move |_| Message::Shown(i))
+        .on_show(move |_| {
+            if combined {
+                Message::GifShown(i)
+            } else {
+                Message::Shown(i)
+            }
+        })
         .into()
 }
 
-fn gif_masonry<'a>(state: &'a State, indices: &[usize]) -> Element<'a, Message> {
+fn gif_masonry<'a>(state: &'a State, indices: &[usize], combined: bool) -> Element<'a, Message> {
     let col_width = gif_column_width();
     let mut columns: Vec<Vec<Element<'_, Message>>> =
         (0..GIF_COLUMNS).map(|_| Vec::new()).collect();
@@ -777,7 +838,7 @@ fn gif_masonry<'a>(state: &'a State, indices: &[usize]) -> Element<'a, Message> 
             .get(i)
             .map(|entry| gif_cell_height(entry, col_width))
             .unwrap_or(col_width * 0.72);
-        columns[col].push(gif_cell(state, i, height));
+        columns[col].push(gif_cell(state, i, height, combined));
         heights[col] += height + GIF_SPACING;
     }
 
@@ -804,7 +865,7 @@ fn gif_browse(state: &State) -> Element<'_, Message> {
                 .width(Fill),
         );
         section_index += 1;
-        sections = sections.push(gif_masonry(state, &recent));
+        sections = sections.push(gif_masonry(state, &recent, false));
     }
     if !trending.is_empty() {
         sections = sections.push(
@@ -812,7 +873,7 @@ fn gif_browse(state: &State) -> Element<'_, Message> {
                 .id(section_id("gif", section_index))
                 .width(Fill),
         );
-        sections = sections.push(gif_masonry(state, &trending));
+        sections = sections.push(gif_masonry(state, &trending, false));
     } else {
         sections = sections.push(
             container(section_header("Trending"))
@@ -859,7 +920,7 @@ fn gif_view(state: &State) -> Element<'_, Message> {
         .height(200)
         .into()
     } else if state.gif.searching {
-        gif_masonry(state, &state.gif.filtered)
+        gif_masonry(state, &state.gif.filtered, false)
     } else {
         gif_browse(state)
     };
@@ -868,6 +929,138 @@ fn gif_view(state: &State) -> Element<'_, Message> {
     let body = with_jump_rail(state, scroll);
 
     column![search, body]
+        .spacing(12)
+        .padding(12)
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+fn search_preview(state: &State) -> Element<'_, Message> {
+    match state.search_pick {
+        Some((SearchKind::Emoji, _)) => preview_bar(state),
+        Some((SearchKind::Emoticon, _)) => emoticon_preview(state),
+        Some((SearchKind::Gif, index)) => {
+            let Some(entry) = state.gif.entries.get(index) else {
+                return preview_empty();
+            };
+            let title = if entry.slug.is_empty() {
+                "GIF".to_string()
+            } else {
+                entry.slug.replace('-', " ")
+            };
+            let is_copied = state.copied.as_deref() == Some(entry.gif_url.as_str());
+            let status = if is_copied {
+                text("Copied to clipboard!").size(13).style(copied_style)
+            } else {
+                text("Press Enter to copy").size(13).style(subtle)
+            };
+            container(
+                row![
+                    column![text(title).size(16), text("GIF").size(12).style(subtle)].spacing(2),
+                    status
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center)
+                .width(Fill),
+            )
+            .padding(10)
+            .clip(true)
+            .style(preview_style)
+            .into()
+        }
+        None => preview_empty(),
+    }
+}
+
+fn combined_search_view(state: &State) -> Element<'_, Message> {
+    let search = search_field(state, search_query_view(state));
+    let groups = state.search_groups();
+    let gif_pending = state.gif.loading && state.gif.filtered.is_empty() && state.gif.error.is_none();
+
+    let grid_content: Element<_> = if groups.is_empty() {
+        center(
+            text("No results found")
+                .width(Fill)
+                .align_x(Center)
+                .size(20)
+                .style(subtle),
+        )
+        .height(200)
+        .into()
+    } else {
+        let mut sections = column![].spacing(14).width(Fill);
+        let mut key = 0usize;
+
+        for (section_index, kind) in groups.into_iter().enumerate() {
+            match kind {
+                SearchKind::Emoji => {
+                    let cells = state.emoji.filtered.iter().map(|&i| {
+                        let cell = emoji_cell(state, i, key, true);
+                        key += 1;
+                        cell
+                    });
+                    sections = sections.push(
+                        container(section_header("Emojis:"))
+                            .id(section_id("search", section_index))
+                            .width(Fill),
+                    );
+                    sections = sections.push(
+                        iced::widget::grid(cells)
+                            .columns(COLUMNS)
+                            .spacing(SPACING)
+                            .height(iced::widget::grid::Sizing::AspectRatio(1.0)),
+                    );
+                }
+                SearchKind::Emoticon => {
+                    let chips = state
+                        .emoticon
+                        .filtered
+                        .iter()
+                        .map(|&i| emoticon_cell(state, i, true));
+                    sections = sections.push(
+                        container(section_header("Emoticons:"))
+                            .id(section_id("search", section_index))
+                            .width(Fill),
+                    );
+                    sections = sections.push(
+                        container(
+                            row(chips)
+                                .spacing(8)
+                                .width(Fill)
+                                .wrap()
+                                .vertical_spacing(8),
+                        )
+                        .max_width(content_width())
+                        .width(Fill),
+                    );
+                }
+                SearchKind::Gif => {
+                    sections = sections.push(
+                        container(section_header("Gifs:"))
+                            .id(section_id("search", section_index))
+                            .width(Fill),
+                    );
+                    if let Some(err) = state.gif.error.as_deref() {
+                        sections =
+                            sections.push(text(format!("Giphy error: {err}")).size(14).style(subtle));
+                    } else if gif_pending {
+                        sections = sections.push(text("Loading GIFs...").size(14).style(subtle));
+                    } else {
+                        sections = sections.push(gif_masonry(state, &state.gif.filtered, true));
+                    }
+                }
+            }
+        }
+
+        sections.into()
+    };
+
+    let scroll = thin_scroll(grid_content, state.search_scroll_id.clone());
+    let body = with_jump_rail(state, scroll);
+    let preview = search_preview(state);
+
+    column![search, body, preview]
         .spacing(12)
         .padding(12)
         .width(Fill)

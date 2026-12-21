@@ -40,6 +40,7 @@ pub struct GifTab {
     pub searching: bool,
     pub categories: Vec<String>,
     pub active_category: Option<String>,
+    search_query: String,
     recent: Vec<GifEntry>,
     trending: Vec<GifEntry>,
 }
@@ -143,6 +144,7 @@ impl GifTab {
             searching: false,
             categories: Vec::new(),
             active_category: None,
+            search_query: String::new(),
             recent: Vec::new(),
             trending: Vec::new(),
         }
@@ -157,6 +159,7 @@ impl GifTab {
     fn rebuild_default(&mut self) {
         self.searching = false;
         self.active_category = None;
+        self.search_query.clear();
         self.entries = self.recent.clone();
         self.recent_count = self.recent.len();
         for entry in &self.trending {
@@ -225,12 +228,24 @@ impl GifTab {
     }
 
     pub fn apply_search(&mut self, query: &str) -> bool {
-        if query.trim().is_empty() {
+        let query = query.trim();
+        if query.is_empty() {
             self.rebuild_default();
             return false;
         }
-        // No local filtering — the API is the search engine.
-        // Signal that we need an API search.
+        if self.search_query != query {
+            self.search_query = query.to_string();
+            self.searching = true;
+            self.active_category = None;
+            self.recent_count = 0;
+            self.entries.clear();
+            self.filtered.clear();
+            self.frames.clear();
+            self.loading_frames.clear();
+            self.visible.clear();
+            self.loading = true;
+            self.error = None;
+        }
         true
     }
 

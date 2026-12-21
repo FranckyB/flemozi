@@ -31,8 +31,13 @@ This fork brings the Rust picker back in line with the earlier Flutter release, 
 - Emoji, emoticon, and GIF views grouped by category
 - Category jump column, including GIPHY categories
 - GIF results in a masonry layout, with recent GIFs before trending
+- Search looks through emoji, emoticons, and GIFs together, with the current tab's matches first
+- Emoticons have names, so a search such as `flip table` finds the matching face
+- An Others group holds the extra emoticons
+- Hovering an emoji or emoticon updates the preview; clicking pastes it
 - Search can be cleared with the field button, and cut, copy, and paste work in search
 - Clearing a GIF search stops that search and restores Recent and Trending
+- On Linux, a selected GIF is placed on the clipboard as image data
 - The picker hides when it loses focus
 
 ## Building
