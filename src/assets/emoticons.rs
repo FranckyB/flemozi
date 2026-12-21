@@ -1,390 +1,294 @@
 pub struct EmoticonType {
     pub text: &'static str,
+    pub name: &'static str,
+    pub tags: &'static [&'static str],
     pub category: &'static str,
 }
 
 macro_rules! emoticons {
-    ($($cat:expr => [$($text:expr),* $(,)?]),* $(,)?) => {
+    ($($cat:expr => [$({$text:expr, $name:expr, $tags:expr}),* $(,)?]),* $(,)?) => {
         &[
-            $($(EmoticonType { text: $text, category: $cat }),*),*
+            $($(EmoticonType { text: $text, name: $name, tags: $tags, category: $cat }),*),*
         ]
     }
 }
 
+/// Curated text emoticons in the Windows picker categories.
+/// Japanese kaomoji are a short subset of the MIT-licensed kaomojikan dataset
+/// (https://github.com/kaomojikan/kaomoji-data), plus classic ASCII faces.
+/// Search labels are our own list: matched from emoticon_kaomoji_dataset where the
+/// face is the same or only slightly different, and named here when no match exists.
+/// As well as our own curated list of faces that are not in the MIT-licensed dataset.
+/// Mixed-emoji, word-decorated, and bunched multi-emoticon strings were left out.
+/// Glyph coverage for these faces comes from `assets/fonts/FlemoziKaomoji.ttf`.
 pub static EMOTICONS: &[EmoticonType] = emoticons! {
-    "Oo, Ow, Wow, Astonished" => [
-        ":‑O", ":O", ":‑o", ":o", ":-0", ":0", "8‑0", ">:O", "=O", "=o", "=0",
-    ],
-    "Smiley, happy face" => [
-        ":‑)", ":)", ":-]", ":]", ":->", ":>", "8-)", "8)", ":-}", ":}", ":o)", ":c)", ":^)", "=]", "=)",
-    ],
-    "Laughing, big grin, grinning with glasses" => [
-        ":‑D", ":D", "8‑D", "8D", "=D", "=3", "B^D", "c:", "C:",
-    ],
-    "Laughing" => [
-        "x‑D", "xD", "X‑D", "XD",
-    ],
-    "Very happy or double chin" => [
-        ":-))",
-    ],
-    "Frown, sad, pouting" => [
-        ":‑(", ":(", ":‑c", ":c", ":‑<", ":<", ":‑[", ":[", ":-||", ":{", ":@", ":(", ";(",
-    ],
-    "Crying" => [
-        ":'‑(", ":'(", ":=", "QQ", "qq", "Qq", "( ༎ຶ ۝ ༎ຶ )",
-    ],
-    "Tears of happiness" => [
-        ":'‑)", ":')", ":\"D",
-    ],
-    "Angry" => [
-        ">:(", ">:[",
-    ],
-    "Horror, disgust, sadness, great dismay (right to left)" => [
-        "D‑':", "D:<", "D:", "D8", "D;", "D=", "DX",
-    ],
-    "Cat face, curled mouth, cutesy, playful, mischievous" => [
-        ":-3", ":3", "=3", "x3", "X3",
-    ],
-    "Lion smile, evil cat" => [
-        ">:3",
-    ],
-    "Kiss" => [
-        ":-*", ":*", ":×", "(๑ˇεˇ๑)",
-    ],
-    "Wink, smirk" => [
-        ";‑)", ";)", "*-)", "*)", ";‑]", ";]", ";^)", ";>", ":‑,", ";D", ";3",
-    ],
-    "Tongue sticking out, cheeky/playful, blowing a raspberry" => [
-        ":‑P", ":P", "X‑P", "XP", "x‑p", "xp", ":‑p", ":p", ":‑Þ", ":Þ", ":‑þ", ":þ", ":‑b", ":b", "d:", "=p", ">:P",
-    ],
-    "Skeptical, annoyed, undecided, uneasy, hesitant" => [
-        ":-/", ":/", ":‑.", ">:\\", ">:/", ":\\", "=/", "=\\", ":L", "=L", ":S", ">.<", ">_<",
-    ],
-    "Straight face no expression, indecision" => [
-        ":‑|", ":|",
-    ],
-    "Embarrassed, blushing" => [
-        ":$", "://)", "://3",
-    ],
-    "Sealed lips, wearing braces, tongue-tied" => [
-        ":‑X", ":X", ":‑#", ":#", ":‑&", ":&",
-    ],
-    "Angel, halo, saint, innocent" => [
-        "O:‑)", "O:)", "0:‑3", "0:3", "0:‑)", "0:)", "0;^)",
-    ],
-    "Evil, devilish" => [
-        ">:‑)", ">:)", "}:‑)", "}:)", "3:‑)", "3:)", ">;‑)", ">;)", ">:3", ";3",
-    ],
-    "Cool, bored, yawning" => [
-        "|;‑)", "|‑O", "B-)",
-    ],
-    "Tongue-in-cheek" => [
-        ":‑J",
-    ],
-    "Partied all night" => [
-        "#‑)",
-    ],
-    "Drunk, confused" => [
-        "%‑)", "%)",
-    ],
-    "Being sick" => [
-        ":‑###..", ":###..",
-    ],
-    "Dumb, dunce-like" => [
-        "<:‑|",
-    ],
-    "Scepticism, disbelief, disapproval" => [
-        "',:-|", "',:-l",
-    ],
-    "Grimacing, nervous, awkward" => [
-        ":E",
-    ],
-    "Skull and crossbones" => [
-        "8-X", "8=X", "x-3", "x=3",
-    ],
-    "Chicken" => [
-        "~:>",
-    ],
-    "Rose" => [
-        "@};-", "@}->--", "@}‑;‑'‑‑‑", "@>‑‑>‑‑",
-    ],
-    "Penis, Ejaculation" => [
-        "8====D", "8===D", "8=D", "3=D", "8=>", "8===D~~~",
-    ],
-    "Elvis Presley" => [
-        "5:‑)",
-    ],
-    "Santa Claus" => [
-        "*<|:‑)",
-    ],
-    "Homer Simpson" => [
-        "~(_8^(I)",
-    ],
-    "Bill Clinton" => [
-        "=:o]",
-    ],
-    "Ronald Reagan" => [
-        "7:^]", ",:‑)",
-    ],
-    "Broken heart" => [
-        "</3", "<\\3",
-    ],
-    "Heart" => [
-        "<3",
-    ],
-    "Fish, something's fishy, Christian fish" => [
-        "><>", "<><", "<*)))‑{", "><(((*>",
-    ],
-    "Cheer, Yay, yay." => [
-        "\\o/",
-    ],
-    "Cheerleader" => [
-        "*\\0/*",
-    ],
-    "Salute" => [
-        "o7",
-    ],
-    "John Lennon" => [
-        "//0‑0\\\\",
-    ],
-    "Zoidberg" => [
-        "(V) (;,,;) (V)", "(V)(°,,°)(V)",
-    ],
-    "Sadness, great dismay, disgust" => [
-        "v.v", "._.", "._.;",
-    ],
-    "Dead person, fainted" => [
-        "X_X", "x_x", "+_+", "X_x", "x_X",
-    ],
-    "Sideways look. Devious or guilty.[irrelevant citation]" => [
-        "<_<", ">_>", "<.<", ">.>",
-    ],
-    "Surprise, shock, yawn" => [
-        "O_O", "o_o", "O-O", "o‑o", "O_o", "o_O",
-    ],
-    "High five" => [
-        "^5", "o/\\o", ">_>^ ^<_<",
-    ],
-    "Crab, Lobster" => [
-        "V.v.V", "V=(° °)=V",
-    ],
-    "Shark" => [
-        "(^^^)",
-    ],
-    "Three TIE fighters" => [
-        "|-o-| [-o-] |-o-|",
-    ],
-    "Bandage" => [
-        "(::[]::)",
-    ],
-    "Breasts" => [
-        "(o)(o)", "( • )( • )",
-    ],
-    "Darwin fish/Evolution fish" => [
-        "ӽd̲̅a̲̅r̲̅w̲̅i̲̅ɳ̲̅ᕗ",
-        "Ӽd̲̅a̲̅r̲̅w̲̅i̲̅ɳ̲̅ᕗ",
-        "ӽe̲̅v̲̅o̲̅l̲̅u̲̅t̲̅i̲̅o̲̅ɳ̲̅ᕗ",
-        "Ӽe̲̅v̲̅o̲̅l̲̅u̲̅t̲̅i̲̅o̲̅ɳ̲̅ᕗ",
-    ],
-    "Dollar notes" => [
-        "[̲̅$̲̅(̲̅1̲̅)̲̅$̲̅]",
-        "[̲̅$̲̅(̲̅5̲̅)̲̅$̲̅]",
-        "[̲̅$̲̅(̲̅1̲̅0̲̅)̲̅$̲̅]",
-        "[̲̅$̲̅(̲̅ιοο̲̅)̲̅$̲̅]",
-    ],
-    "Lenny Face" => [
-        "( ͡° ͜ʖ ͡°)",
-    ],
-    "Raise Your Dongers" => [
-        "ヽ༼ຈل͜ຈ༽ﾉ",
-    ],
-    "Look of Disapproval" => [
-        "ಠ_ಠ", "ಠ__ಠ", "ಠ益ಠ",
-    ],
-    "Bat" => [
-        "⎛⎝(•ⱅ•)⎠⎞", "◥▅◤", "◢▅◣", "～°·_·°～",
-    ],
-    "Flower Girl" => [
-        "(◕‿◕✿)",
-    ],
-    "Bear" => [
-        "ʕ •ᴥ•ʔ", "ʕ ·(エ)· ʔ", "ʕ – ㉨ – ʔ", "⊂(￣(ｴ)￣)⊃",
-    ],
-    "Troubled" => [
-        "(>_<)", "(>_<)>", "(>w<)",
-    ],
-    "Baby" => [
-        "(';')",
-    ],
-    "Nervous, embarrassed, troubled, shy, sweat drop" => [
-        "(^^ゞ", "(^_^;)", "(-_-;)", "(~_~;)", "(・_・;)", "(・・;)", "^_^;", "(#^.^#)", "(^", "^;)",
-    ],
-    "Embarrassed, flushed" => [
-        "(⁄ ⁄•⁄ω⁄•⁄ ⁄)",
-    ],
-    "Smoking" => [
-        "(^.^)y-.o○", "(-.-)y-°°°",
-    ],
-    "Sleeping" => [
-        "(-_-) zzz", "(︶｡︶✽)",
-    ],
-    "Wink" => [
-        "(^_-)", "(^_-)-☆",
-    ],
-    "Confused" => [
-        "((+_+))", "(+o+)", "(°°)", "(°-°)", "(°_°)", "(°_°>)", "(°レ°)",
-    ],
-    "Ultraman" => [
-        "(o|o)",
-    ],
-    "—" => [
-        "(p_-)", "(-_q)",
-    ],
-    "Joyful" => [
-        "^_^", "(°o°)", "(^_^)/", "(^O^)／", "(^o^)／", "(^^)/", "(/◕ヮ◕)/", "(^o^)丿", "∩(·ω·)∩", "(·ω·)", "^ω^",
-    ],
-    "Kowtow as a sign of respect, or dogeza for apology" => [
-        "(__)", "_(._.)_", "_(_^_)_", "<(_ _)>", "m(__)m", "m(_ _)m",
-    ],
-    "Middle fingers" => [
-        "(凸ಠ益ಠ)凸",
-    ],
-    "Questioning" => [
-        "＼(°ロ＼)", "(／ロ°)／",
-    ],
-    "Sad, crying" => [
-        "('_')", "(/_;)", "(T_T)", "(;_;", "(;_:)", "(;O;)", "(:_;)", "(ToT)", "(Ｔ▽Ｔ)", ";-;", ";n;", ";;", "Q.Q", "T.T", "TnT", "QQ", "Q_Q",
-    ],
-    "Shame" => [
-        "(ー_ー)!!", "(-.-)", "(-_-)", "(一一)", "(；一_一)",
-    ],
-    "Tired" => [
-        "(=_=)",
-    ],
-    "Cat" => [
-        "(=^・^=)", "(=^・・^=)", "=^_^=", "(=ʘᆽʘ=)∫",
-    ],
-    "Looking down in sadness or boredom" => [
-        "(..)", "(._.)",
-    ],
-    "Giggling with hand covering mouth" => [
-        "^m^",
-    ],
-    "Confusion" => [
-        "(・・?", "(?_?)",
-    ],
-    "Facepalm" => [
-        "(－‸ლ)",
-    ],
-    "Normal laugh" => [
-        ">^_^<", "<^!^>", "^/^", "（*^_^*）", "§^.^§", "(^<^)", "(^ム^)", "(^·^)", "(^.^)", "(^_^.)", "(^_^)", "(^^)", "(*^.^*)", "^_^", "(#^.^#)", "（^—^）",
-    ],
-    "Waving" => [
-        "(^^)/~~~", "(^_^)/~", "(;_;)/~~~", "(^.^)/~~~", "(-_-)/~~~", "(@^^)/~~~", "(T_T)/~~~", "(ToT)/~~~",
-    ],
-    "Alien Baltan" => [
-        "(V)o￥o(V)",
-    ],
-    "Excited" => [
-        "＼(~o~)／", "＼(^o^)／", "＼(-o-)／", "ヽ(^o^)丿", "(*^0^*)",
-    ],
-    "Amazed" => [
-        "(*_*)", "(*_*;", "(+_+)", "(@_@。", "(＠_＠;)", "＼(◎o◎)／！",
-    ],
-    "Laughing, cheerful" => [
-        "(*^^)v", "(^^)v", "(^_^)v", "（’-’*)", "(＾▽＾)", "(・∀・)", "(´∀`)", "(⌒▽⌒）",
-    ],
-    "Hopeless" => [
-        "＼(^o^)／", "\\(^o^)/",
-    ],
-    "Calmness" => [
-        "ˊ＿>ˋ",
-    ],
-    "Headphones, listening to music" => [
-        "((d[-_-]b))",
-    ],
-    "Worried" => [
-        "(-\"-)", "(ーー゛)", "(^_^メ)", "(-_-メ)", "(~_~メ)", "(－－〆)", "(｀´)", "<`～´>", "<`ヘ´>", "(ーー;)",
-    ],
-    "Eyeglasses" => [
-        "(^0_0^)",
-    ],
-    "Jotting note" => [
-        "( ..)φ", "φ(..)",
+    "Classic ASCII Emoticons" => [
+        {":)", "smile", &["happy", "smile", "happy face"]},
+        {":-)", "smile", &["happy", "smile", "grin face"]},
+        {":D", "grin", &["grin", "happy", "big smile", "laughing", "big grin"]},
+        {":-D", "grin", &["grin", "laughing", "big smile"]},
+        {":(", "sad", &["frown", "sad", "pouting", "angry", "frowny guy", "anger"]},
+        {":-(", "sad", &["sad"]},
+        {":O", "surprised", &["yawn", "surprised", "shock", "surprise"]},
+        {":-O", "surprised", &["surprised", "amazement"]},
+        {";)", "wink", &["smirk", "winking", "wink", "winky face"]},
+        {";-)", "wink", &["winking", "classic wink", "wink"]},
+        {":P", "tongue out", &["tongue out", "cheeky/playful", "blowing a raspberry", "tongue sticking out"]},
+        {":-P", "tongue out", &["tongue out", "tongue smile"]},
+        {":/", "skeptical", &["annoyed", "confused", "hesitant", "uneasy", "skeptical", "undecided"]},
+        {":-/", "skeptical", &["annoyed", "gross ugh", "hesitant", "uneasy", "skeptical", "undecided", "confused", "perplexed"]},
+        {":\\", "skeptical", &["annoyed", "hesitant", "uneasy", "skeptical", "undecided"]},
+        {":|", "neutral", &["neutral", "indecision", "no expression", "straight face"]},
+        {":*", "kiss", &["kiss"]},
+        {":-*", "kiss", &["kissy face", "kiss"]},
+        {"B)", "cool", &["cool", "sunglasses"]},
+        {"8)", "cool", &["cool", "smile", "happy face"]},
+        {"XD", "laughing", &["laughing"]},
+        {"xD", "laughing", &["laughing"]},
+        {":'(", "crying", &["crying", "sad"]},
+        {":')", "happy tears", &["happy tears", "happy", "tears of happiness", "happy tear cry", "crying"]},
+        {">:(", "angry", &["angry", "anger"]},
+        {"D:", "shocked", &["shocked", "sadness", "disgust", "sad", "dismay", "horror", "scared"]},
+        {":3", "cute", &["cute", "playful", "cutesy", "cat", "happy", "curled mouth", "mischievous"]},
+        {"<3", "heart", &["heart"]},
+        {"</3", "broken heart", &["broken heart"]},
+        {r"\o/", "cheer", &["cheer", "yay"]},
+        {"o/", "wave", &["wave"]},
+        {"o7", "salute", &["salute", "salute wave"]},
     ],
     "Happy" => [
-        "(●＾o＾●)", "(＾ｖ＾)", "(＾ｕ＾)", "(＾◇＾)", "(^O^)", "(^o^)", "(^○^)", ")^o^(", "(✿◠‿◠)",
+        {"(^_^)", "happy", &["happy", "laughing", "smiling", "laugh"]},
+        {"(＾▽＾)", "joy", &["laughing", "happy", "smiling", "cheerful", "blush", "joy", "confused and happy"]},
+        {"(◕‿◕)", "joy", &["happy", "joy", "smiling"]},
+        {"(｡◕‿◕｡)", "why hello", &["why hello", "smiling"]},
+        {"(≧▽≦)", "happy", &["happy", "blush", "really excited", "excited", "smiling"]},
+        {"(*≧▽≦)", "happy", &["happy", "close other side", "smiling", "excited"]},
+        {"ヽ(≧∀≦)ﾉ", "cheering", &["cheering", "happy", "excited"]},
+        {"＼(^▽^)／", "joy", &["i'm the happiest person in this world", "joy", "smiling"]},
+        {"(´∀｀)", "happy", &["happy", "great, dude", "laughing", "smiling"]},
+        {"(*´▽`*)", "joy", &["joy", "it is awesome", "blush", "smiling"]},
+        {"(・∀・)", "cheerful", &["cheerful", "determined", "laughing", "smiling"]},
+        {"(￣▽￣)", "joy", &["bliss", "joy", "smiling"]},
+        {"♪(´▽｀)ﾉ", "happy wave", &["happy wave", "happy", "wave", "music"]},
+        {"(o´∀`o)♪", "happy humming", &["happy humming", "happy", "music"]},
+        {"(*＾▽＾*)", "happy", &["happy", "enjoy triangle mouth", "smiling", "blush"]},
+        {"(≧∀≦)", "excited", &["excited", "smiling"]},
+        {"＼(≧∀≦)／", "excited cheer", &["excited cheer", "excited", "happy", "cheer"]},
+        {"(・ω・)", "blank critter stare", &["blank critter stare"]},
+        {"(^o^)", "happy", &["happy", "happy guy", "singing", "excited", "smiling"]},
+        {"(*^_^*)", "shy", &["happy", "shy", "blush", "content", "blushing"]},
+        {"(≧◡≦)", "joy", &["happy", "schadenfreude", "joy", "smiling"]},
+        {"ヽ(^o^)丿", "excited", &["excited", "stop fight", "fight", "smiling"]},
+        {"＼(^o^)／", "hug", &["excited", "hug", "hopeless", "put them up!", "smiling"]},
+        {"(*ﾟ∀ﾟ*)", "happy", &["happy", "blush", "hyperexcited", "smiling"]},
+        {"o(≧▽≦)o", "joy", &["it is awesome", "joy", "excited", "smiling"]},
     ],
-    "Grinning" => [
-        "(￣ー￣)",
+    "Greeting" => [
+        {"(・∀・)ﾉ", "the life is fun", &["the life is fun", "smiling"]},
+        {"(・ω・)ﾉ", "hello", &["waving", "greetings", "hello", "farewell", "salute wave"]},
+        {"(^o^)ﾉ", "happy wave", &["happy wave", "happy", "wave", "hello"]},
+        {"( ﾟ▽ﾟ)/", "hello", &["greetings", "hello", "waving", "farewell", "salute wave", "smiling"]},
+        {"(´ω`)ﾉ", "gentle wave", &["gentle wave", "wave", "hello"]},
+        {"ヾ(*ﾟ▽ﾟ*)", "excited wave", &["excited wave", "wave", "happy", "hello"]},
+        {"ﾉｼ", "wave", &["wave", "hello", "bye"]},
+        {"(*´∀`)ﾉｼ", "happy wave", &["happy wave", "wave", "happy", "hello"]},
+        {"m(_ _)m", "kowtow", &["kowtow", "respect", "apologizing", "dogeza", "apology"]},
+        {"m(__)m", "kowtow", &["kowtow", "dogeza", "respect", "apology"]},
+        {"(-人-)", "greeting", &["greeting", "annoyed"]},
+        {"(^_^)/", "joyful", &["joyful"]},
+        {"(^^)/", "happy wave", &["happy wave", "wave", "happy", "hello"]},
+        {"ヽ(´∀`)ﾉ", "happy cheer", &["happy cheer", "happy", "cheer"]},
+        {"(｀•ω•´)ﾉ", "confident wave", &["confident wave", "wave", "hello"]},
+        {"(=ﾟωﾟ)ﾉ", "hello", &["cute greeting", "hello", "salute wave"]},
+        {"ヾ(´∀`)ﾉ", "cheerful wave", &["cheerful wave", "wave", "happy", "hello"]},
+        {"(`･ω･´)ゞ", "greeting other side", &["greeting other side", "salute wave"]},
     ],
-    "Surprised" => [
-        "(￣□￣;)", "°o°", "°O°", ":O", "o_0", "o.O", "(o.o)", "oO",
+    "Acting cute" => [
+        {"(｡･ω･｡)", "shy bear", &["shy bear", "bear"]},
+        {"(*ﾉωﾉ)", "shy", &["shy", "shy arms", "blushing", "embarrassment", "blush"]},
+        {"(〃▽〃)", "shy", &["shy", "emo", "shy eyes", "blush", "smiling"]},
+        {"(*/ω＼*)", "maybe u are right", &["maybe u are right", "blush"]},
+        {"(*ノωノ)", "shy", &["shy", "blush", "cute"]},
+        {"(⁄ ⁄•⁄ω⁄•⁄ ⁄)", "flushed", &["flushed", "embarrassment", "you make blush", "blushing", "embarassed", "blush"]},
+        {"(>///<)", "blushing", &["blushing", "blush", "shy", "embarrassed"]},
+        {"(〃∀〃)", "happy blush", &["happy blush", "blush", "happy", "shy"]},
+        {"(*//∇//*)", "blushing laugh", &["blushing laugh", "blush", "laughing"]},
+        {"(♡´▽`♡)", "loving smile", &["loving smile", "love", "heart", "smile"]},
+        {"(♡>ω<♡)", "finding something super cute", &["finding something super cute", "heart"]},
+        {"(*♡∀♡)", "love", &["love", "heart", "smiling"]},
+        {"(づ｡◕‿‿◕｡)づ", "happy", &["happy", "marshmallow raising the roof", "smiling", "hug"]},
+        {"(っ˘з˘)ﾉ⌒♡", "blowing a kiss", &["blowing a kiss", "kiss", "love", "heart"]},
+        {"(´• ω •`)", "joy", &["joy"]},
+        {"(๑˃ᴗ˂)", "i feel so happy", &["i feel so happy", "smiling"]},
+        {"(˶ᵔ ᵕ ᵔ˶)", "sweet smile", &["sweet smile", "smile", "cute"]},
+        {"(灬º‿º灬)", "blushing smile", &["blushing smile", "blush", "smile"]},
+        {"(｡♡‿♡｡)", "heart eyes", &["heart eyes", "love", "heart"]},
+        {"(♡˙︶˙♡)", "love", &["love", "heart", "smiling"]},
+        {"(*´ω`*)♡", "shy love", &["shy love", "love", "heart", "blush"]},
+        {"(//ω//)♡", "blushing love", &["blushing love", "blush", "love", "heart"]},
+        {"(ゝ∀･)", "really happy", &["really happy", "smiling"]},
+        {"(・ω<)", "wink", &["wink", "kawai wink"]},
     ],
-    "Infatuation" => [
-        "(*´▽｀*)", "(*°∀°)=3",
+    "Sad" => [
+        {"(T_T)", "sad", &["i don't feel good", "crying", "sad"]},
+        {"(;_;)", "sad", &["crying", "sad"]},
+        {"(；ω；)", "crying", &["crying", "sad", "tears"]},
+        {"(´；ω；`)", "sad", &["terribly sad", "sad"]},
+        {"(ノ_<。)", "sad", &["depressed", "sad", "disappointed"]},
+        {"(╥﹏╥)", "sad", &["sad", "sobbing", "crying"]},
+        {"(ಥ﹏ಥ)", "cry", &["i'm sorry", "cry", "devastated", "sad"]},
+        {"(´Д｀)", "angry", &["i am innocent", "angry", "irked", "tired", "anger", "annoyed", "sad"]},
+        {"(＞﹏＜)", "displeased anime", &["negative emotions", "displeased anime"]},
+        {"(；▽；)", "happy tears", &["happy tears", "crying", "tears"]},
+        {"(つд⊂)", "cry", &["cry", "shield your eyes"]},
+        {"(。•́︿•̀。)", "sad", &["so bad", "sad"]},
+        {"＿|￣|○", "despair", &["despair", "given up", "kneeling"]},
+        {"orz", "bow", &["despair", "bow"]},
+        {"_(:3」∠)_", "lazy", &["lazy", "lying down"]},
+        {"(´；д；`)", "sad", &["dissapointed boi", "sad"]},
+        {"(；Д；)", "cry", &["cry", "crying"]},
+        {"(｡╥﹏╥｡)", "sobbing", &["crying", "sad", "sobbing"]},
+        {"(´•̥ω•̥`)", "teary", &["teary", "crying", "sad", "tears"]},
     ],
-    "Dancing, swinging arms back and forth, Happy Gary" => [
-        "ᕕ( ᐛ )ᕗ",
+    "Angry" => [
+        {"(｀ω´)", "angry", &["angry", "anger"]},
+        {"(｀皿´)", "angry", &["angry", "anger"]},
+        {"(#｀Д´)", "angry", &["angry", "anger"]},
+        {"(ノಠ益ಠ)ノ", "angry", &["angry", "fight me bro", "fight", "anger"]},
+        {"ヽ(｀Д´)ﾉ", "angry", &["angry", "anger"]},
+        {"(╬ Ò﹏Ó)", "angry", &["angry", "anger", "annoyed"]},
+        {"(￣^￣)", "smug", &["gloating", "smug"]},
+        {"(｀へ´)", "annoyed", &["annoyed", "angry"]},
+        {"ಠ_ಠ", "angry", &["angry", "annoyed", "look of disapproval", "disapproval", "anger"]},
+        {"ಠ__ಠ", "disapproval", &["disapproval"]},
+        {"(凸ಠ益ಠ)凸", "angry", &["angry", "middle fingers", "middle finger", "anger"]},
+        {"(-_-メ)", "worried", &["worried"]},
+        {"(╯°□°)╯︵ ┻━┻", "flip table", &["flipping tables", "flipping table", "table flip", "anger", "flip table"]},
+        {"(ノಠ益ಠ)ノ彡┻━┻", "flip table", &["table flip", "flipping table", "grr table flip", "flip table", "anger"]},
+        {"┬─┬ノ( º _ ºノ)", "put table back", &["put table back", "table down", "sad", "table flip", "putting table back", "flip table", "table upright"]},
+        {"(ノ°Д°)ノ︵ ┻━┻", "flip table", &["flip table", "table flip", "flipping table", "angry"]},
+        {"ヽ(#｀Д´)ﾉ", "angry", &["angry scream", "angry", "irked", "anger", "annoyed"]},
+        {"(#｀皿´)", "angry", &["angry", "anger"]},
     ],
-    "Shocked, surprised" => [
-        "（ ﾟ Дﾟ)", "(°◇°)",
+    "Surprised/Speechless" => [
+        {"Σ(ﾟДﾟ)", "surprise", &["surprise", "huge surprise", "surprised"]},
+        {"Σ(･ω･)", "surprised", &["surprised", "shock"]},
+        {"(゜ロ゜)", "shocked", &["shocked", "frightened", "surprised"]},
+        {"(⊙_⊙)", "what? seriously?", &["what? seriously?"]},
+        {"(O_O)", "surprised/speechless", &["surprised/speechless"]},
+        {"(((;ﾟДﾟ)))", "sweating and shaking", &["sweating and shaking", "sweat"]},
+        {"(ﾟДﾟ;)", "scared", &["scared", "sweat"]},
+        {"w(ﾟдﾟ)w", "shocked", &["surprised", "shocked"]},
+        {"( °_°)", "confused", &["serious face", "confused"]},
+        {"(・_・;)", "shy", &["embarrassed", "nervous", "sweat drop", "stressed sweat", "shy", "troubled", "sweat"]},
+        {r"¯\_(ツ)_/¯", "shrug", &["shrugging", "smile", "happy", "mellow", "shrug"]},
+        {"┐(´д`)┌", "shrug", &["shrug", "helpless", "sad"]},
+        {"(ﾟдﾟ)!", "surprised", &["surprised", "shock"]},
+        {"Σ(°ロ°)", "woah", &["woah"]},
+        {"(°ロ°)", "square mouth", &["square mouth"]},
+        {"Σ(ﾟωﾟ)", "surprised", &["surprised", "shock"]},
+        {"(⊙o⊙)", "caffeinated man", &["caffeinated man"]},
+        {r"¯\(°_o)/¯", "shrug", &["shrug", "eye hole", "confused", "mellow"]},
+        {"┐(￣ヘ￣)┌", "shrug", &["shrug", "meh, i don't care"]},
+        {"(((( ;ﾟДﾟ))))", "kind of worried for shaking", &["kind of worried for shaking", "sweat"]},
     ],
-    "Dissatisfied" => [
-        "(*￣m￣)",
+    "Animals" => [
+        {"(=^･ω･^=)", "cat", &["animals", "cat"]},
+        {"(=^・^=)", "cat", &["cat"]},
+        {"(ฅ´ω`ฅ)", "cute cat", &["cute cat", "cat", "cute"]},
+        {"ʕ•ᴥ•ʔ", "bear", &["animals", "bear", "cute", "happy"]},
+        {"ʕ´•ᴥ•`ʔ", "bear", &["animals", "oww, this is so cute", "bear"]},
+        {"U・ᴥ・U", "dog", &["animals", "dog", "animal attack"]},
+        {"(•ㅅ•)", "cat", &["cat", "bored bunny", "rabbit"]},
+        {"♡(ᐢ ᵕ ᐢ)", "cute animal", &["cute animal", "animal", "cute", "love"]},
+        {"(・×・)", "serious rabbit", &["serious rabbit", "rabbit"]},
+        {"( ･ㅅ･ )", "small animal", &["small animal", "animal", "cute"]},
+        {"( =ﾟωﾟ= )", "cat", &["cat"]},
+        {"ฅ(•ω•)ฅ", "cat paws", &["cat paws", "cat", "cute"]},
+        {"(ↀ˙▽˙ↀ)", "cat", &["cat"]},
+        {"(=^‥^=)", "cat", &["cat"]},
+        {"(=ΦωΦ=)", "cat", &["cat"]},
+        {"ʕ º ᴥ ºʔ", "bear", &["animals", "bear"]},
+        {"∪◕ᴥ◕∪", "dog", &["dog"]},
+        {"(=^･ｪ･^=)", "cat", &["kitty nyan", "cat"]},
     ],
-    "Mellow, shrug" => [
-        "ヽ(´ー｀)┌", "¯\\_(ツ)_/¯", "¯\\(°_o)/¯",
-    ],
-    "Snubbed or deflated" => [
-        "(´･ω･`)", "(‘A`)",
-    ],
-    "Hugging/reaching and kissing" => [
-        "(づ￣ ³￣)づ",
-    ],
-    "Blowing a kiss" => [
-        "(*^3^)/~☆",
-    ],
-    "Studying is good" => [
-        ".....φ(・∀・＊)",
-    ],
-    "Joy or Cute" => [
-        "uwuUwU", "UwU",
-    ],
-    "what's this?" => [
-        "OWO", "OwO",
-    ],
-    "Distress. Jiong, a Chinese character meaning a patterned window" => [
-        "囧",
-    ],
-    "Bubbles" => [
-        ".o○○o.",
-    ],
-    "Cup of tea" => [
-        "( ^^)_U~~( ^^)_旦~~",
-    ],
-    "Shooting star" => [
-        "☆彡☆ミ",
-    ],
-    "Fish" => [
-        ">°)))彡", "(Q))><ヨヨ", "(°))<<", ">°))))彡", "<°)))彡", ">°))彡", "<+))><<<*))>=<",
-    ],
-    "Squid, octopus" => [
-        "<コ:彡", "Ｃ:.ミ",
-    ],
-    "Snake" => [
-        "~>°)～～～",
-    ],
-    "Tadpole" => [
-        "(°°)～",
-    ],
-    "Bomb" => [
-        "●～*",
-    ],
-    "Despair" => [
-        "￣|○STOOTZOTLorz囧rz",
-    ],
-    "Table flip" => [
-        "(╯°□°)╯︵ ┻━┻┬──┬ ¯\\_(ツ) ┻━┻︵ヽ(`Д´)ﾉ︵ ┻━┻┬─┬ノ( º _ ºノ) (ノಠ益ಠ)ノ彡┻━┻",
+    "Others" => [
+        {"┻━┻ ︵ヽ(`Д´)ﾉ︵ ┻━┻", "double table flip", &["double table flip", "angry", "rage", "chaos"]},
+        {"( ͡° ͜ʖ ͡°)", "lenny face", &["lenny face", "smirk", "suggestive", "cheeky"]},
+        {"(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧", "sparkles joy", &["sparkles joy", "happy", "excited", "magic"]},
+        {"(◕‿◕✿)", "flower smile", &["flower smile", "cute", "kawaii", "sweet"]},
+        {r"\( ﾟヮﾟ)/", "cheer hands up", &["cheer hands up", "celebrate", "yay", "woohoo"]},
+        {"(つ≧▽≦)つ", "hug", &["hug", "affection", "warm", "embrace"]},
+        {"(♥‿♥)", "love hearts", &["love hearts", "crush", "adore", "heart eyes"]},
+        {"ᕙ(⇀‸↼‶)ᕗ", "flex muscle", &["flex muscle", "strong", "gym", "determined"]},
+        {"(－‸ლ)", "facepalm", &["facepalm", "tired", "ugh", "disappointed"]},
+        {"(・_・ヾ", "confused", &["confused", "huh", "scratch head", "unsure"]},
+        {"∑(O_O;)", "shocked", &["shocked", "surprised", "gasp", "what"]},
+        {"(☞ﾟヮﾟ)☞", "finger guns", &["finger guns", "ayy", "point", "agree"]},
+        {"ε=ε=ε=┌(;*´Д`)ﾉ", "running away", &["running away", "escape", "hurry", "panic"]},
+        {"(´ ∀ ` *)", "bliss", &["bliss", "happy", "content", "warm"]},
+        {"( ´艸｀)", "giggle", &["giggle", "laugh", "teehee", "cover mouth"]},
+        {"ヘ( ^o^)ノ＼(^_^ )", "dance", &["dance", "party", "celebrate", "music"]},
+        {"(〜￣▽￣)〜", "music notes", &["music notes", "dance", "vibe", "chill"]},
+        {"(*^▽^)/★*☆♪", "party popper", &["party popper", "celebrate", "congrats", "party"]},
+        {"(b ᵔ▽ᵔ)b", "thumbs up", &["thumbs up", "good", "approve", "nice"]},
+        {"(^_^)v", "peace sign", &["peace sign", "victory", "v", "pose"]},
+        {"(^_~)", "wink", &["wink", "flirt", "playful", "blink"]},
+        {"(☆▽☆)", "star eyes", &["star eyes", "amazed", "excited", "wow"]},
+        {"o(≧∇≦o)", "excited jump", &["excited jump", "thrilled", "hyper", "yay"]},
+        {"(づ￣ ³￣)づ", "blowing kiss", &["blowing kiss", "kiss", "love", "smooch"]},
+        {"(´▽`ʃ♡ƪ)", "sending heart", &["sending heart", "love", "affection", "sweet"]},
+        {"(♡°▽°♡)", "heart hands", &["heart hands", "love", "adore", "happy"]},
+        {"(ᵘʷᵘ)", "uwu", &["uwu", "cute", "soft", "kawaii"]},
+        {"(・`ω´・)", "owo", &["owo", "curious", "alert", "cute"]},
+        {"(´･_･`)", "sad frown", &["sad frown", "down", "bummed", "gloomy"]},
+        {"(×_×)", "dead tired", &["dead tired", "knocked out", "faint", "rip"]},
+        {"(^_^;)", "sweat drop", &["sweat drop", "nervous", "awkward", "oops"]},
+        {"(¬_¬)", "grumpy", &["grumpy", "side eye", "unimpressed", "annoyed"]},
+        {"(ง'̀-'́)ง", "fight me", &["fight me", "punch", "ready", "box"]},
+        {"( #`⌂´)/┌┛", "punch", &["punch", "kick", "hit", "angry"]},
+        {"(」°ロ°)」", "scream", &["scream", "yell", "shout", "loud"]},
+        {"(｀∀´)Ψ", "devil smirk", &["devil smirk", "evil", "mischief", "scheme"]},
+        {"(・_・)", "blank stare", &["blank stare", "neutral", "poker face", "deadpan"]},
+        {"(¬‿¬)", "sus eyes", &["sus eyes", "smug", "suspicious", "knowing"]},
+        {"(⌐■_■)", "glasses push", &["glasses push", "cool", "deal with it", "sunglasses"]},
+        {"(・へ・)", "thinking", &["thinking", "ponder", "wonder", "hmm"]},
+        {"(@_@)", "dizzy", &["dizzy", "spin", "confused", "woozy"]},
+        {"(°ロ°) !", "mind blown", &["mind blown", "shock", "surprised", "epiphany"]},
+        {"(゜o゜)", "jaw drop", &["jaw drop", "amazed", "speechless", "surprised"]},
+        {"|ω･)ﾉ", "scared hide", &["scared hide", "peek", "lurk", "hello"]},
+        {"┬┴┬┴┤(･_├┬┴┬┴", "peeking wall", &["peeking wall", "spy", "hide", "peek"]},
+        {"(－_－) zzZ", "sleeping", &["sleeping", "sleep", "nap", "tired"]},
+        {"(´O｀)", "yawn", &["yawn", "sleepy", "bored", "tired"]},
+        {"(っ˘ڡ˘ς)", "eating", &["eating", "yummy", "delicious", "food"]},
+        {"(º﹃º)", "drooling", &["drooling", "hungry", "craving", "tasty"]},
+        {"( ^-^)旦", "drinking tea", &["drinking tea", "sip", "coffee", "relax"]},
+        {"( ^^)／▽▽＼(^^ )", "cheers drinks", &["cheers drinks", "toast", "celebrate", "alcohol"]},
+        {"(￣^￣)ゞ", "salute", &["salute", "yes sir", "respect", "aye"]},
+        {"(人´∀`)", "pray please", &["pray please", "beg", "hope", "wish"]},
+        {"( ˘ ³˘)♥ ❀", "giving flower", &["giving flower", "gift", "romance", "sweet"]},
+        {"(ﾉ･ｪ･)ﾉ ⌒ *:･ﾟ✧", "magic wand", &["magic wand", "spell", "sparkle", "cast"]},
+        {"d[-_-]b", "headphones music", &["headphones music", "dj", "listen", "beats"]},
+        {"φ(．．;)", "writing notes", &["writing notes", "study", "work", "type"]},
+        {"▼・ᴥ・▼", "dog puppy", &["dog puppy", "dog", "woof", "animal"]},
+        {"／(･ × ･)＼", "bunny rabbit", &["bunny rabbit", "rabbit", "cute", "animal"]},
+        {"( ´(00)ˋ )", "pig oink", &["pig oink", "pig", "animal", "snout"]},
+        {"(•ө•)", "bird chirp", &["bird chirp", "chick", "tweet", "animal"]},
+        {"><(((º>", "fish", &["fish", "swim", "ocean", "animal"]},
+        {r"/\╭(ఠఠ益ఠఠ)╮/\", "spider", &["spider", "bug", "creepy", "scary"]},
+        {"〜(꒪꒳꒪)〜", "ghost boo", &["ghost boo", "spooky", "float", "halloween"]},
+        {"[¬º-°]¬", "zombie", &["zombie", "monster", "undead", "halloween"]},
+        {"┗[© ♒ ©]┛", "robot", &["robot", "bot", "beep", "tech"]},
+        {"(∩｀-´)⊃━☆ﾟ.*･｡ﾟ", "wizard", &["wizard", "magic", "spell", "fantasy"]},
+        {"<( 'o' )>", "kirby dance", &["kirby dance", "game", "cute", "nintendo"]},
+        {"ヽ༼ຈل͜ຈ༽ﾉ", "donger raise", &["donger raise", "meme", "twitch", "hype"]},
+        {"(;,;)", "cthulhu", &["cthulhu", "monster", "tentacles", "lovecraft"]},
+        {"┌∩┐(◣_◢)┌∩┐", "flip off", &["flip off", "rude", "angry", "middle finger"]},
+        {"(づ￣ ³￣)づ(っ´▽`)っ", "hug group", &["hug group", "friends", "love", "together"]},
+        {"( ^^)人(^^ )", "high five", &["high five", "team", "agree", "yay"]},
+        {"( T_T)＼(^-^ )", "pat head", &["pat head", "comfort", "there there", "consoling"]},
+        {"(*^3^)/~☆", "kiss cheek", &["kiss cheek", "affection", "love", "bye"]},
+        {"(✯◡✯)", "sparkle smile", &["sparkle smile", "happy", "bright", "cute"]},
+        {"(ψ｀∇´)ψ", "evil laugh", &["evil laugh", "villain", "muahaha", "wicked"]},
     ],
 };

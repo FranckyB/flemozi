@@ -10,12 +10,12 @@ iced = { version = "0.14", features = [
     "tokio",
     "fira-sans",
     "image",
+    "advanced",
 ] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
 tokio = { version = "1", features = ["fs", "time"] }
 global-hotkey = "0.8"
-tray-icon = { version = "0.24", default-features = false }
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 image = "0.25"
 raw-window-handle = "0.6.2"
@@ -23,6 +23,16 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.11", default-features = false, features = ["json", "rustls-tls"] }
 iced_gif = "0.14.0"
+
+# The system tray (tray-icon) pulls GTK + libappindicator on Linux, which does
+# not integrate with the winit/iced event loop. Linux uses the global hotkey to
+# summon the window instead, so the tray is only built for Windows and macOS.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tray-icon = { version = "0.24", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["xtest"] }
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62.2", features = [

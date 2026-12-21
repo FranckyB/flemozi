@@ -1,4 +1,5 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 
@@ -39,9 +40,92 @@ pub struct HookKeyEvent {
     pub ctrl: bool,
     pub shift: bool,
     pub alt: bool,
+    pub super_key: bool,
 }
 
 static HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PICKER_VIEW: AtomicIsize = AtomicIsize::new(0);
+static SHOWN_AT_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
+static LAST_BUTTONS: AtomicUsize = AtomicUsize::new(0);
+static DISMISS_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+const DISMISS_GRACE_MS: u64 = 280;
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn set_picker_window(ns_view: isize) {
+    PICKER_VIEW.store(ns_view, Ordering::SeqCst);
+}
+
+pub fn picker_shown() {
+    SHOWN_AT_MS.store(now_ms(), Ordering::SeqCst);
+    LAST_FOREGROUND.store(foreground_window(), Ordering::SeqCst);
+    LAST_BUTTONS.store(mouse_buttons(), Ordering::SeqCst);
+    DISMISS_REQUESTED.store(false, Ordering::SeqCst);
+}
+
+pub fn picker_hidden() {
+    DISMISS_REQUESTED.store(false, Ordering::SeqCst);
+}
+
+pub fn take_dismiss_request() -> bool {
+    poll_dismiss();
+    DISMISS_REQUESTED.swap(false, Ordering::SeqCst)
+}
+
+fn mouse_buttons() -> usize {
+    unsafe { msg_send![AnyClass::get(c"NSEvent").unwrap(), pressedMouseButtons] }
+}
+
+fn cursor_over_picker(ns_view: isize) -> bool {
+    unsafe {
+        let window = ns_view_to_window(ns_view);
+        let Some(window) = as_ref(window) else {
+            return false;
+        };
+        let frame: NSRect = msg_send![window, frame];
+        let pt: NSPoint = msg_send![AnyClass::get(c"NSEvent").unwrap(), mouseLocation];
+        pt.x >= frame.origin.x
+            && pt.y >= frame.origin.y
+            && pt.x <= frame.origin.x + frame.size.width
+            && pt.y <= frame.origin.y + frame.size.height
+    }
+}
+
+fn poll_dismiss() {
+    if !HOOK_ACTIVE.load(Ordering::SeqCst) {
+        return;
+    }
+    let view = PICKER_VIEW.load(Ordering::SeqCst);
+    if view == 0 {
+        return;
+    }
+    let elapsed = now_ms().saturating_sub(SHOWN_AT_MS.load(Ordering::SeqCst));
+    if elapsed < DISMISS_GRACE_MS {
+        LAST_BUTTONS.store(mouse_buttons(), Ordering::SeqCst);
+        return;
+    }
+
+    let buttons = mouse_buttons();
+    let previous = LAST_BUTTONS.swap(buttons, Ordering::SeqCst);
+    if buttons & !previous != 0 && !cursor_over_picker(view) {
+        DISMISS_REQUESTED.store(true, Ordering::SeqCst);
+        return;
+    }
+
+    let foreground = foreground_window();
+    let opened_from = LAST_FOREGROUND.load(Ordering::SeqCst);
+    let our_pid = std::process::id() as isize;
+    if foreground != 0 && foreground != opened_from && foreground != our_pid {
+        DISMISS_REQUESTED.store(true, Ordering::SeqCst);
+    }
+}
 
 pub fn set_hook_active(active: bool) {
     HOOK_ACTIVE.store(active, Ordering::SeqCst);
@@ -109,11 +193,12 @@ pub fn init_keyboard_hook() {
                         let ctrl = flags.contains(CGEventFlags::CGEventFlagControl);
                         let shift = flags.contains(CGEventFlags::CGEventFlagShift);
                         let alt = flags.contains(CGEventFlags::CGEventFlagAlternate);
+                        let super_key = flags.contains(CGEventFlags::CGEventFlagCommand);
 
-                        info!("cgevent tap: key code={code} ctrl={ctrl} shift={shift} alt={alt}");
+                        info!("cgevent tap: key code={code} ctrl={ctrl} shift={shift} alt={alt} super={super_key}");
 
                         if active && matches!(event_type, CGEventType::KeyDown) {
-                            if let Some(ev) = keycode_to_hook_event(code, shift, ctrl, alt) {
+                            if let Some(ev) = keycode_to_hook_event(code, shift, ctrl, alt, super_key) {
                                 info!("cgevent tap: sending {ev:?}");
                                 if let Err(e) = tx.send(ev) {
                                     warn!("cgevent tap: send failed: {e}");
@@ -150,7 +235,13 @@ pub fn init_keyboard_hook() {
     });
 }
 
-fn keycode_to_hook_event(code: u16, shift: bool, ctrl: bool, alt: bool) -> Option<HookKeyEvent> {
+fn keycode_to_hook_event(
+    code: u16,
+    shift: bool,
+    ctrl: bool,
+    alt: bool,
+    super_key: bool,
+) -> Option<HookKeyEvent> {
     let key = match code {
         KeyCode::DELETE => HookKey::Backspace,
         KeyCode::FORWARD_DELETE => HookKey::Delete,
@@ -176,6 +267,7 @@ fn keycode_to_hook_event(code: u16, shift: bool, ctrl: bool, alt: bool) -> Optio
         ctrl,
         shift,
         alt,
+        super_key,
     })
 }
 
@@ -602,46 +694,46 @@ mod tests {
     #[test]
     fn keycode_mapping() {
         assert_eq!(
-            keycode_to_hook_event(KeyCode::DELETE, false, false, false),
-            Some(HookKeyEvent { key: HookKey::Backspace, ctrl: false, shift: false, alt: false })
+            keycode_to_hook_event(KeyCode::DELETE, false, false, false, false),
+            Some(HookKeyEvent { key: HookKey::Backspace, ctrl: false, shift: false, alt: false, super_key: false })
         );
         assert_eq!(
-            keycode_to_hook_event(KeyCode::FORWARD_DELETE, false, false, false),
-            Some(HookKeyEvent { key: HookKey::Delete, ctrl: false, shift: false, alt: false })
+            keycode_to_hook_event(KeyCode::FORWARD_DELETE, false, false, false, false),
+            Some(HookKeyEvent { key: HookKey::Delete, ctrl: false, shift: false, alt: false, super_key: false })
         );
         assert_eq!(
-            keycode_to_hook_event(KeyCode::HOME, false, false, false),
-            Some(HookKeyEvent { key: HookKey::Home, ctrl: false, shift: false, alt: false })
+            keycode_to_hook_event(KeyCode::HOME, false, false, false, false),
+            Some(HookKeyEvent { key: HookKey::Home, ctrl: false, shift: false, alt: false, super_key: false })
         );
         assert_eq!(
-            keycode_to_hook_event(KeyCode::END, false, false, false),
-            Some(HookKeyEvent { key: HookKey::End, ctrl: false, shift: false, alt: false })
+            keycode_to_hook_event(KeyCode::END, false, false, false, false),
+            Some(HookKeyEvent { key: HookKey::End, ctrl: false, shift: false, alt: false, super_key: false })
         );
         assert_eq!(
-            keycode_to_hook_event(KeyCode::UP_ARROW, false, false, false),
-            Some(HookKeyEvent { key: HookKey::Up, ctrl: false, shift: false, alt: false })
+            keycode_to_hook_event(KeyCode::UP_ARROW, false, false, false, false),
+            Some(HookKeyEvent { key: HookKey::Up, ctrl: false, shift: false, alt: false, super_key: false })
         );
         assert_eq!(
-            keycode_to_hook_event(KeyCode::DOWN_ARROW, false, false, false),
-            Some(HookKeyEvent { key: HookKey::Down, ctrl: false, shift: false, alt: false })
+            keycode_to_hook_event(KeyCode::DOWN_ARROW, false, false, false, false),
+            Some(HookKeyEvent { key: HookKey::Down, ctrl: false, shift: false, alt: false, super_key: false })
         );
         assert_eq!(
-            keycode_to_hook_event(KeyCode::LEFT_ARROW, false, false, false),
-            Some(HookKeyEvent { key: HookKey::Left, ctrl: false, shift: false, alt: false })
+            keycode_to_hook_event(KeyCode::LEFT_ARROW, false, false, false, false),
+            Some(HookKeyEvent { key: HookKey::Left, ctrl: false, shift: false, alt: false, super_key: false })
         );
         assert_eq!(
-            keycode_to_hook_event(KeyCode::RIGHT_ARROW, false, false, false),
-            Some(HookKeyEvent { key: HookKey::Right, ctrl: false, shift: false, alt: false })
+            keycode_to_hook_event(KeyCode::RIGHT_ARROW, false, false, false, false),
+            Some(HookKeyEvent { key: HookKey::Right, ctrl: false, shift: false, alt: false, super_key: false })
         );
         assert_eq!(
-            keycode_to_hook_event(KeyCode::RETURN, false, false, false),
-            Some(HookKeyEvent { key: HookKey::Enter, ctrl: false, shift: false, alt: false })
+            keycode_to_hook_event(KeyCode::RETURN, false, false, false, false),
+            Some(HookKeyEvent { key: HookKey::Enter, ctrl: false, shift: false, alt: false, super_key: false })
         );
         assert_eq!(
-            keycode_to_hook_event(KeyCode::ESCAPE, false, false, false),
-            Some(HookKeyEvent { key: HookKey::Escape, ctrl: false, shift: false, alt: false })
+            keycode_to_hook_event(KeyCode::ESCAPE, false, false, false, false),
+            Some(HookKeyEvent { key: HookKey::Escape, ctrl: false, shift: false, alt: false, super_key: false })
         );
-        assert!(keycode_to_hook_event(KeyCode::CONTROL, false, false, false).is_none());
+        assert!(keycode_to_hook_event(KeyCode::CONTROL, false, false, false, false).is_none());
     }
 
     #[test]

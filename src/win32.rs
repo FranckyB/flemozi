@@ -1,5 +1,7 @@
 #[cfg(target_os = "windows")]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicU8, Ordering};
+#[cfg(target_os = "windows")]
+use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(target_os = "windows")]
 use std::sync::mpsc::{Receiver, Sender, channel};
 #[cfg(target_os = "windows")]
@@ -11,18 +13,21 @@ use std::os::windows::ffi::OsStrExt;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-    SendInput, VIRTUAL_KEY, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
-    VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
+    GetAsyncKeyState, GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN,
+    VK_END, VK_ESCAPE, VK_HOME, VK_LBUTTON, VK_LEFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON,
+    VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_UP,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetMessageW,
-    GetSystemMetrics, GetWindowLongW, HWND_TOPMOST, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowLongW, SetWindowPos,
-    SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
-    WM_KEYDOWN, WM_SYSKEYDOWN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    GetSystemMetrics, GetWindowLongW, GetWindowRect, HWND_TOPMOST, MSG, SM_CXSCREEN, SM_CYSCREEN,
+    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowLongW,
+    SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
+#[cfg(target_os = "windows")]
+use windows::Win32::Foundation::RECT;
 #[cfg(target_os = "windows")]
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 #[cfg(target_os = "windows")]
@@ -51,10 +56,122 @@ pub struct HookKeyEvent {
     pub ctrl: bool,
     pub shift: bool,
     pub alt: bool,
+    pub super_key: bool,
 }
 
 #[cfg(target_os = "windows")]
 static HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "windows")]
+static PICKER_WINDOW: AtomicIsize = AtomicIsize::new(0);
+#[cfg(target_os = "windows")]
+static SHOWN_AT_MS: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "windows")]
+static LAST_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
+#[cfg(target_os = "windows")]
+static LAST_BUTTONS: AtomicU8 = AtomicU8::new(0);
+#[cfg(target_os = "windows")]
+static DISMISS_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "windows")]
+const DISMISS_GRACE_MS: u64 = 280;
+
+#[cfg(target_os = "windows")]
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn set_picker_window(hwnd: isize) {
+    #[cfg(target_os = "windows")]
+    PICKER_WINDOW.store(hwnd, Ordering::SeqCst);
+    #[cfg(not(target_os = "windows"))]
+    let _ = hwnd;
+}
+
+pub fn picker_shown() {
+    #[cfg(target_os = "windows")]
+    {
+        SHOWN_AT_MS.store(now_ms(), Ordering::SeqCst);
+        LAST_FOREGROUND.store(foreground_window(), Ordering::SeqCst);
+        LAST_BUTTONS.store(mouse_buttons(), Ordering::SeqCst);
+        DISMISS_REQUESTED.store(false, Ordering::SeqCst);
+    }
+}
+
+pub fn picker_hidden() {
+    #[cfg(target_os = "windows")]
+    DISMISS_REQUESTED.store(false, Ordering::SeqCst);
+}
+
+pub fn take_dismiss_request() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        poll_dismiss();
+        DISMISS_REQUESTED.swap(false, Ordering::SeqCst)
+    }
+    #[cfg(not(target_os = "windows"))]
+    false
+}
+
+#[cfg(target_os = "windows")]
+fn mouse_buttons() -> u8 {
+    let mut buttons = 0u8;
+    unsafe {
+        if GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0 {
+            buttons |= 1;
+        }
+        if GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000 != 0 {
+            buttons |= 2;
+        }
+        if GetAsyncKeyState(VK_MBUTTON.0 as i32) as u16 & 0x8000 != 0 {
+            buttons |= 4;
+        }
+    }
+    buttons
+}
+
+#[cfg(target_os = "windows")]
+fn cursor_over_picker(hwnd: isize) -> bool {
+    let mut rect = RECT::default();
+    unsafe {
+        if GetWindowRect(HWND(hwnd as *mut _), &mut rect).is_err() {
+            return false;
+        }
+    }
+    let (cx, cy) = get_cursor_pos();
+    cx >= rect.left && cy >= rect.top && cx < rect.right && cy < rect.bottom
+}
+
+#[cfg(target_os = "windows")]
+fn poll_dismiss() {
+    if !HOOK_ACTIVE.load(Ordering::SeqCst) {
+        return;
+    }
+    let hwnd = PICKER_WINDOW.load(Ordering::SeqCst);
+    if hwnd == 0 {
+        return;
+    }
+    let elapsed = now_ms().saturating_sub(SHOWN_AT_MS.load(Ordering::SeqCst));
+    if elapsed < DISMISS_GRACE_MS {
+        LAST_BUTTONS.store(mouse_buttons(), Ordering::SeqCst);
+        return;
+    }
+
+    let buttons = mouse_buttons();
+    let previous = LAST_BUTTONS.swap(buttons, Ordering::SeqCst);
+    if buttons & !previous != 0 && !cursor_over_picker(hwnd) {
+        DISMISS_REQUESTED.store(true, Ordering::SeqCst);
+        return;
+    }
+
+    let foreground = foreground_window();
+    let opened_from = LAST_FOREGROUND.load(Ordering::SeqCst);
+    if foreground != 0 && foreground != hwnd && foreground != opened_from {
+        DISMISS_REQUESTED.store(true, Ordering::SeqCst);
+    }
+}
 
 pub fn set_hook_active(active: bool) {
     #[cfg(target_os = "windows")]
@@ -151,6 +268,8 @@ unsafe extern "system" fn hook_proc(code: i32, w_param: WPARAM, l_param: LPARAM)
     let shift = (unsafe { GetKeyState(VK_SHIFT.0 as i32) } as u16 & 0x8000) != 0;
     let ctrl = (unsafe { GetKeyState(VK_CONTROL.0 as i32) } as u16 & 0x8000) != 0;
     let alt = (unsafe { GetKeyState(VK_MENU.0 as i32) } as u16 & 0x8000) != 0;
+    let super_key = (unsafe { GetKeyState(VK_LWIN.0 as i32) } as u16 & 0x8000) != 0
+        || (unsafe { GetKeyState(VK_RWIN.0 as i32) } as u16 & 0x8000) != 0;
 
     let key = match kb.vk_code {
         v if v == VK_BACK.0 as u32 => Some(HookKey::Backspace),
@@ -171,7 +290,15 @@ unsafe extern "system" fn hook_proc(code: i32, w_param: WPARAM, l_param: LPARAM)
 
     if let Some(k) = key {
         if let Some((tx, _)) = HOOK_CHANNEL.get() {
-            let _ = tx.lock().ok().map(|tx| tx.send(HookKeyEvent { key: k, ctrl, shift, alt }));
+            let _ = tx.lock().ok().map(|tx| {
+                tx.send(HookKeyEvent {
+                    key: k,
+                    ctrl,
+                    shift,
+                    alt,
+                    super_key,
+                })
+            });
         }
         return LRESULT(1);
     }
@@ -467,3 +594,13 @@ pub unsafe fn hide_window(_hwnd: isize) {}
 pub unsafe fn paste_emoji(_text: &str) {}
 #[cfg(not(target_os = "windows"))]
 pub unsafe fn paste_gif_file(_bytes: &[u8]) {}
+#[cfg(not(target_os = "windows"))]
+pub fn set_picker_window(_hwnd: isize) {}
+#[cfg(not(target_os = "windows"))]
+pub fn picker_shown() {}
+#[cfg(not(target_os = "windows"))]
+pub fn picker_hidden() {}
+#[cfg(not(target_os = "windows"))]
+pub fn take_dismiss_request() -> bool {
+    false
+}
